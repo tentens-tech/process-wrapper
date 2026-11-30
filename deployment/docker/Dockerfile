@@ -21,7 +21,7 @@ RUN VERSION=${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || ech
 
 # phpspy in hiload/phpscope is dynamically linked against musl libc and won't run
 # on debian. Rebuild it statically from upstream source.
-FROM alpine:3.23 AS phpspy-builder
+FROM alpine:3.24 AS phpspy-builder
 ARG phpspy_version=0.7.0
 RUN apk add --no-cache git make gcc musl-dev && \
     git clone --depth 1 --branch v${phpspy_version} https://github.com/adsr/phpspy.git /phpspy && \
