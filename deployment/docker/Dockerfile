@@ -29,7 +29,7 @@ RUN apk add --no-cache git make gcc musl-dev && \
 
 FROM ghcr.io/tentens-tech/gomcrouter:v1.3.3 AS gomcrouter
 FROM envoyproxy/envoy:v1.34.2 AS envoy
-FROM hiload/phpscope:v0.1.3 AS phpscope
+FROM hiload/phpscope:v0.1.4 AS phpscope
 
 FROM debian:12-slim AS process-wrapper-full
 ARG TARGETARCH
