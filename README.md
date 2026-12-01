@@ -447,6 +447,7 @@ The full image is based on `debian:12-slim` and contains, besides process-wrappe
 | `proxysql` | [ProxySQL](https://proxysql.com/) |
 | `amqproxy` | [AMQProxy](https://github.com/cloudamqp/amqproxy) |
 | `gomcrouter` | [gomcrouter](https://github.com/tentens-tech/gomcrouter) |
+| `metrics-server` | [metrics-server](https://github.com/tentens-tech/metrics-server), JSON metrics from a Unix socket to Prometheus; the default socket is `/run/metrics-server/metric-server.sock` (writable by the user `1010`), override it with `-uds` |
 | `phpscope`, `phpspy` | PHP profiling, see `-php-pyroscope-url` |
 
 `GOMAXPROCS` is set to `2`. Both images run as the user `1010`. The working directory of the full image is `/`,

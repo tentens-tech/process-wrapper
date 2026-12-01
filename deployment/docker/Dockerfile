@@ -1,5 +1,5 @@
 # Full image: process-wrapper with the sidecars it usually supervises (envoy,
-# proxysql, amqproxy, gomcrouter, the PHP profiler) on debian:12-slim.
+# proxysql, amqproxy, gomcrouter, metrics-server, the PHP profiler) on debian:12-slim.
 # deployment/docker/Dockerfile-slim builds an image with process-wrapper only.
 #
 # Go stages run on the build host and cross-compile for the target platform.
@@ -28,6 +28,7 @@ RUN apk add --no-cache git make gcc musl-dev && \
     cd /phpspy && LDFLAGS="-static" make
 
 FROM ghcr.io/tentens-tech/gomcrouter:v1.3.3 AS gomcrouter
+FROM ghcr.io/tentens-tech/metrics-server:v1.4.1 AS metrics-server
 FROM envoyproxy/envoy:v1.40.2 AS envoy
 FROM hiload/phpscope:v0.1.4 AS phpscope
 
@@ -52,6 +53,7 @@ LABEL org.opencontainers.image.title="process-wrapper" \
 
 COPY --from=process-wrapper /app/app /usr/bin/process-wrapper
 COPY --from=gomcrouter /bin/gomcrouter /usr/bin/gomcrouter
+COPY --from=metrics-server /usr/local/bin/metrics-server /usr/lib/metrics-server/metrics-server
 COPY --from=envoy /usr/local/bin/envoy /usr/bin/envoy
 COPY --from=phpscope /usr/local/bin/phpscope /usr/bin/phpscope
 COPY --from=phpspy-builder /phpspy/phpspy /usr/bin/phpspy
@@ -84,7 +86,7 @@ RUN case "${TARGETARCH}" in \
     apt-get update && \
     apt-get install -y systemd-sysv "proxysql=${proxysql_version}" "amqproxy=${amqproxy_version}" && \
     BINARIES="/usr/bin/proxysql /usr/bin/envoy \
-      /usr/bin/gomcrouter /usr/bin/amqproxy /usr/bin/process-wrapper /usr/bin/phpscope \
+      /usr/bin/gomcrouter /usr/lib/metrics-server/metrics-server /usr/bin/amqproxy /usr/bin/process-wrapper /usr/bin/phpscope \
       /bin/systemctl /bin/tar /lib/systemd/systemd-networkd /lib/systemd/systemd /usr/bin/openssl" && \
     LARGE=$(find /usr/bin/gpg* /usr/bin/perl* -type f -size +100k -executable) && \
     for b in $BINARIES /usr/bin/phpspy $LARGE; do strip "$b" 2>/dev/null || true; done && \
@@ -97,8 +99,15 @@ RUN case "${TARGETARCH}" in \
 
 # bash has a readonly UID variable, so use sh for the build args UID and GID.
 SHELL ["/bin/sh", "-c"]
+# metrics-server's default -uds (./metric-server.sock) is relative to the working
+# directory, and / isn't writable. /usr/bin/metrics-server is a wrapper that sets
+# -uds=/run/metrics-server/metric-server.sock (owned by the app user); a -uds given
+# on the command line comes later and takes precedence.
 RUN groupadd --gid "${GID}" appuser && \
-    useradd --uid "${UID}" --gid "${GID}" --no-create-home --shell /usr/sbin/nologin appuser
+    useradd --uid "${UID}" --gid "${GID}" --no-create-home --shell /usr/sbin/nologin appuser && \
+    install -d -o "${UID}" -g "${GID}" -m 0755 /run/metrics-server && \
+    printf '#!/bin/sh\nexec /usr/lib/metrics-server/metrics-server -uds=/run/metrics-server/metric-server.sock "$@"\n' > /usr/bin/metrics-server && \
+    chmod 0755 /usr/bin/metrics-server
 
 # The working directory is / like in the previous images, set -pid-file to a writable path.
 
