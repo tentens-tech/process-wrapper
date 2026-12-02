@@ -297,7 +297,8 @@ jobs:
             proxysql --version
             amqproxy --version
             phpspy -v
-            for b in gomcrouter metrics-server phpscope; do
+            proxysql-exporter -version
+            for b in gomcrouter metrics-server proxysql-exporter phpscope; do
               test -x "/usr/bin/$b" || { echo "$b: missing"; exit 1; }
               echo "$b: ok"
             done

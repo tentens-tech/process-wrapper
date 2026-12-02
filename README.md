@@ -445,6 +445,7 @@ The full image is based on `debian:12-slim` and contains, besides process-wrappe
 | --- | --- |
 | `envoy` | [Envoy](https://www.envoyproxy.io/) proxy |
 | `proxysql` | [ProxySQL](https://proxysql.com/) |
+| `proxysql-exporter` | [proxysql-exporter](https://github.com/tentens-tech/proxysql-exporter), Prometheus exporter for ProxySQL, serves `:9032/metrics` |
 | `amqproxy` | [AMQProxy](https://github.com/cloudamqp/amqproxy) |
 | `gomcrouter` | [gomcrouter](https://github.com/tentens-tech/gomcrouter) |
 | `metrics-server` | [metrics-server](https://github.com/tentens-tech/metrics-server), JSON metrics from a Unix socket to Prometheus; the default socket is `/run/metrics-server/metric-server.sock` (writable by the user `1010`), override it with `-uds` |

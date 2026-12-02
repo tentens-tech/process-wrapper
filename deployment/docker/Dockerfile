@@ -1,5 +1,5 @@
 # Full image: process-wrapper with the sidecars it usually supervises (envoy,
-# proxysql, amqproxy, gomcrouter, metrics-server, the PHP profiler) on debian:12-slim.
+# proxysql, proxysql-exporter, amqproxy, gomcrouter, metrics-server, the PHP profiler) on debian:12-slim.
 # deployment/docker/Dockerfile-slim builds an image with process-wrapper only.
 #
 # Go stages run on the build host and cross-compile for the target platform.
@@ -29,6 +29,7 @@ RUN apk add --no-cache git make gcc musl-dev && \
 
 FROM ghcr.io/tentens-tech/gomcrouter:v1.3.3 AS gomcrouter
 FROM ghcr.io/tentens-tech/metrics-server:v1.4.1 AS metrics-server
+FROM ghcr.io/tentens-tech/proxysql-exporter:v1.3.0 AS proxysql-exporter
 FROM envoyproxy/envoy:v1.40.2 AS envoy
 FROM hiload/phpscope:v0.1.4 AS phpscope
 
@@ -54,6 +55,7 @@ LABEL org.opencontainers.image.title="process-wrapper" \
 COPY --from=process-wrapper /app/app /usr/bin/process-wrapper
 COPY --from=gomcrouter /bin/gomcrouter /usr/bin/gomcrouter
 COPY --from=metrics-server /usr/local/bin/metrics-server /usr/lib/metrics-server/metrics-server
+COPY --from=proxysql-exporter /usr/local/bin/proxysql-exporter /usr/bin/proxysql-exporter
 COPY --from=envoy /usr/local/bin/envoy /usr/bin/envoy
 COPY --from=phpscope /usr/local/bin/phpscope /usr/bin/phpscope
 COPY --from=phpspy-builder /phpspy/phpspy /usr/bin/phpspy
@@ -85,7 +87,7 @@ RUN case "${TARGETARCH}" in \
     echo "deb [signed-by=/usr/share/keyrings/amqproxy.gpg] https://packagecloud.io/cloudamqp/amqproxy/debian bookworm main" > /etc/apt/sources.list.d/amqproxy.list && \
     apt-get update && \
     apt-get install -y systemd-sysv "proxysql=${proxysql_version}" "amqproxy=${amqproxy_version}" && \
-    BINARIES="/usr/bin/proxysql /usr/bin/envoy \
+    BINARIES="/usr/bin/proxysql /usr/bin/proxysql-exporter /usr/bin/envoy \
       /usr/bin/gomcrouter /usr/lib/metrics-server/metrics-server /usr/bin/amqproxy /usr/bin/process-wrapper /usr/bin/phpscope \
       /bin/systemctl /bin/tar /lib/systemd/systemd-networkd /lib/systemd/systemd /usr/bin/openssl" && \
     LARGE=$(find /usr/bin/gpg* /usr/bin/perl* -type f -size +100k -executable) && \
