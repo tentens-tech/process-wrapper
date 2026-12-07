@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/go-logfmt/logfmt v0.6.1
-	github.com/go-sql-driver/mysql v1.10.2
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/grafana/pyroscope-go v1.5.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
