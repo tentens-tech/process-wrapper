@@ -33,7 +33,7 @@ FROM ghcr.io/tentens-tech/proxysql-exporter:v1.3.0 AS proxysql-exporter
 FROM envoyproxy/envoy:v1.40.2 AS envoy
 FROM hiload/phpscope:v0.1.4 AS phpscope
 
-FROM debian:12-slim AS process-wrapper-full
+FROM debian:13-slim AS process-wrapper-full
 ARG TARGETARCH
 ARG VERSION=""
 ARG upx_version=5.3.0
