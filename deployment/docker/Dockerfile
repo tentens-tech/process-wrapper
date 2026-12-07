@@ -27,7 +27,7 @@ RUN apk add --no-cache git make gcc musl-dev && \
     git clone --depth 1 --branch v${phpspy_version} https://github.com/adsr/phpspy.git /phpspy && \
     cd /phpspy && LDFLAGS="-static" make
 
-FROM ghcr.io/tentens-tech/gomcrouter:v1.3.3 AS gomcrouter
+FROM ghcr.io/tentens-tech/gomcrouter:v1.4.2 AS gomcrouter
 FROM ghcr.io/tentens-tech/metrics-server:v1.4.1 AS metrics-server
 FROM ghcr.io/tentens-tech/proxysql-exporter:v1.3.0 AS proxysql-exporter
 FROM envoyproxy/envoy:v1.40.2 AS envoy
