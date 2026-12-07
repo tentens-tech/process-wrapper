@@ -5,7 +5,7 @@
 # Go stages run on the build host and cross-compile for the target platform.
 # The other stages and the final stage run on the target platform.
 
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS process-wrapper
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS process-wrapper
 ARG TARGETOS=linux
 ARG TARGETARCH
 # Version reported by `process-wrapper -version`. When empty, it's taken from
