@@ -37,7 +37,7 @@ RUN VERSION=${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || ech
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -o app -ldflags="-s -w -X 'main.version=${VERSION}'" main.go && \
     /usr/local/bin/upx --best --lzma app
 
-FROM alpine:3.24 AS process-wrapper
+FROM alpine:3.25 AS process-wrapper
 
 ARG VERSION=""
 LABEL org.opencontainers.image.title="process-wrapper" \
