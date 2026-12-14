@@ -381,7 +381,7 @@ jobs:
 
       # Upload SARIF to GitHub Code Scanning (only works if Code Scanning is enabled)
       - name: Upload SARIF file
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         # Only run on push to main or PRs from the same repo (not forks)
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         continue-on-error: true  # Don't fail the build if Code Scanning is not enabled
