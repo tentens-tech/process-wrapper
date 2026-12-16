@@ -48,14 +48,14 @@ Every [release](https://github.com/tentens-tech/process-wrapper/releases) publis
 docker pull ghcr.io/tentens-tech/process-wrapper:latest
 
 # Binary
-VERSION=v0.10.89
+VERSION=v1.0.0
 curl -fsSL "https://github.com/tentens-tech/process-wrapper/releases/download/${VERSION}/process-wrapper_${VERSION}_linux_amd64.tar.gz" | tar xz process-wrapper
 ```
 
 Add the binary to your own image:
 
 ```dockerfile
-COPY --from=ghcr.io/tentens-tech/process-wrapper:v0.10.89-slim /usr/bin/process-wrapper /usr/bin/process-wrapper
+COPY --from=ghcr.io/tentens-tech/process-wrapper:v1.0.0-slim /usr/bin/process-wrapper /usr/bin/process-wrapper
 ENTRYPOINT ["/usr/bin/process-wrapper"]
 ```
 
