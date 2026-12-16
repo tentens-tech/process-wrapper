@@ -159,3 +159,29 @@ func TestRemovePidFile(t *testing.T) {
 	// A missing file is not an error
 	removePidFile(path)
 }
+
+func TestCleanupRunsOnceInReverseOrder(t *testing.T) {
+	var order []int
+	c := &cleanup{}
+	c.add(func() { order = append(order, 1) })
+	c.add(func() { order = append(order, 2) })
+	c.run()
+	c.run()
+	if len(order) != 2 || order[0] != 2 || order[1] != 1 {
+		t.Fatalf("cleanup must run once in reverse order, got %v", order)
+	}
+}
+
+func TestStopAndWait(t *testing.T) {
+	done := make(chan struct{})
+	cancelled := false
+	stopAndWait("stopped", func() { cancelled = true; close(done) }, done, time.Second)
+	if !cancelled {
+		t.Fatal("the routine must be cancelled")
+	}
+	start := time.Now()
+	stopAndWait("stuck", func() {}, make(chan struct{}), 100*time.Millisecond)
+	if time.Since(start) > time.Second {
+		t.Fatal("the wait must be bounded by its timeout")
+	}
+}

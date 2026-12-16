@@ -797,3 +797,14 @@ func TestOutputWaitIsBounded(t *testing.T) {
 		t.Fatal("closing the pipes must stop the forwarding")
 	}
 }
+
+func TestSetBeforeExit(t *testing.T) {
+	old := beforeExit
+	t.Cleanup(func() { beforeExit = old })
+	called := false
+	SetBeforeExit(func() { called = true })
+	beforeExit()
+	if !called {
+		t.Fatal("SetBeforeExit must set the cleanup run before a failed job exits")
+	}
+}

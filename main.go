@@ -208,17 +208,9 @@ func WaitReadiness() error {
 // code of the wrapper
 func StartProcessWrapper() int {
 	// The cleanup runs once: on return or before a failed job exits
-	var cleanups []func()
-	var cleanupOnce sync.Once
-	cleanup := func() {
-		cleanupOnce.Do(func() {
-			for i := len(cleanups) - 1; i >= 0; i-- {
-				cleanups[i]()
-			}
-		})
-	}
-	defer cleanup()
-	process.SetBeforeExit(cleanup)
+	cleanups := &cleanup{}
+	defer cleanups.run()
+	process.SetBeforeExit(cleanups.run)
 
 	pid := os.Getpid()
 	if pid != 1 {
@@ -227,7 +219,7 @@ func StartProcessWrapper() int {
 			if err := os.WriteFile(pidFile, []byte(strconv.Itoa(pid)), 0o600); err != nil {
 				log.Warnf("Failed to create pid file %v, %v", pidFile, err)
 			} else {
-				cleanups = append(cleanups, func() { removePidFile(pidFile) })
+				cleanups.add(func() { removePidFile(pidFile) })
 			}
 		}
 	}
@@ -256,14 +248,7 @@ func StartProcessWrapper() int {
 	} else {
 		close(phpDone)
 	}
-	cleanups = append(cleanups, func() {
-		phpCancel()
-		select {
-		case <-phpDone:
-		case <-time.After(5 * time.Second):
-			log.Warnf("phpscope didn't stop in 5s")
-		}
-	})
+	cleanups.add(func() { stopAndWait("phpscope", phpCancel, phpDone, 5*time.Second) })
 
 	var cfg config.Config
 	if configPath != "" {
@@ -333,6 +318,40 @@ func runCommands(ctx context.Context, commands []process.Command, skip []string,
 		return 1
 	}
 	return 0
+}
+
+// cleanup runs the functions added to it once, in reverse order
+type cleanup struct {
+	mu    sync.Mutex
+	funcs []func()
+	once  sync.Once
+}
+
+func (c *cleanup) add(f func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.funcs = append(c.funcs, f)
+}
+
+func (c *cleanup) run() {
+	c.once.Do(func() {
+		c.mu.Lock()
+		funcs := c.funcs
+		c.mu.Unlock()
+		for i := len(funcs) - 1; i >= 0; i-- {
+			funcs[i]()
+		}
+	})
+}
+
+// stopAndWait cancels a routine and waits for it to stop, at most timeout
+func stopAndWait(name string, cancel context.CancelFunc, done <-chan struct{}, timeout time.Duration) {
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		log.Warnf("%v didn't stop in %v", name, timeout)
+	}
 }
 
 // splitList splits a comma-separated list, without empty items
