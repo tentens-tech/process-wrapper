@@ -61,15 +61,16 @@ COPY --from=phpscope /usr/local/bin/phpscope /usr/bin/phpscope
 COPY --from=phpspy-builder /phpspy/phpspy /usr/bin/phpspy
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-# Install proxysql and amqproxy, then strip and compress the binaries with UPX
-# and remove the build tools.
+# Apply Debian security updates, install proxysql and amqproxy, then strip and
+# compress the binaries with UPX and remove the build tools. systemd is not
+# installed: nothing in the container runs it.
 # hadolint ignore=DL3008
 RUN case "${TARGETARCH}" in \
       amd64) upx_sha256=${upx_sha256_amd64} ;; \
       arm64) upx_sha256=${upx_sha256_arm64} ;; \
       *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; \
     esac && \
-    apt-get update && apt-get install -y --no-install-recommends \
+    apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
       binutils \
       xz-utils \
       curl \
@@ -86,10 +87,10 @@ RUN case "${TARGETARCH}" in \
     curl -fsSL https://packagecloud.io/cloudamqp/amqproxy/gpgkey | gpg --dearmor > /usr/share/keyrings/amqproxy.gpg && \
     echo "deb [signed-by=/usr/share/keyrings/amqproxy.gpg] https://packagecloud.io/cloudamqp/amqproxy/debian bookworm main" > /etc/apt/sources.list.d/amqproxy.list && \
     apt-get update && \
-    apt-get install -y systemd-sysv "proxysql=${proxysql_version}" "amqproxy=${amqproxy_version}" && \
+    apt-get install -y "proxysql=${proxysql_version}" "amqproxy=${amqproxy_version}" && \
     BINARIES="/usr/bin/proxysql /usr/bin/proxysql-exporter /usr/bin/envoy \
       /usr/bin/gomcrouter /usr/lib/metrics-server/metrics-server /usr/bin/amqproxy /usr/bin/process-wrapper /usr/bin/phpscope \
-      /bin/systemctl /bin/tar /lib/systemd/systemd-networkd /lib/systemd/systemd /usr/bin/openssl" && \
+      /bin/tar /usr/bin/openssl" && \
     LARGE=$(find /usr/bin/gpg* /usr/bin/perl* -type f -size +100k -executable) && \
     for b in $BINARIES /usr/bin/phpspy $LARGE; do strip "$b" 2>/dev/null || true; done && \
     for b in $BINARIES $LARGE; do upx -q --best --lzma "$b" >/dev/null; done && \
