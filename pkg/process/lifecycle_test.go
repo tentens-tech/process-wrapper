@@ -735,7 +735,7 @@ func TestNeverFinished(t *testing.T) {
 			code := stubJobFailed(t)
 			s := newTestState()
 			c := &Command{Name: "once", IsJob: tc.job, RestartPolicy: "never", s: s}
-			c.neverFinished(tc.r, time.Now(), log.WithFields(log.Fields{}))
+			c.neverFinished(tc.r, time.Second, log.WithFields(log.Fields{}))
 			if *code != tc.exit || s.Failed() != tc.failed || c.completed != tc.completed {
 				t.Fatalf("exit %v (want %v), failed %v (want %v), completed %v (want %v)",
 					*code, tc.exit, s.Failed(), tc.failed, c.completed, tc.completed)

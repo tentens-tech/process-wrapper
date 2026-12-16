@@ -237,13 +237,14 @@ probe passes. The current delay is exported as `sidecar_cmd_restart_backoff_seco
 interrupts the back-off.
 
 - `restartPolicy: never` — the process is not restarted after it exits (`always` is the default); after exit
-  code 0 it counts as ready, after a non-zero exit code the pod stays not ready and the wrapper exits with
-  code 1 at the end.
+  code 0 it counts as ready, after a non-zero exit code or a kill by the wrapper (failed probe, memory limit),
+  even with exit code 0, the pod stays not ready and the wrapper exits with code 1 at the end. A process stopped
+  by a shutdown signal is not a failure.
 - `isJob: true` — the process runs to completion (e.g. a migration): after exit code 0 it isn't restarted
   and counts as ready, a non-zero exit code stops the wrapper with exit code 1. A job killed by the wrapper
   (failed probe, memory limit) is restarted; with `restartPolicy: never` it isn't, and it stops the wrapper with
   exit code 1 like a failed job. A job that didn't complete when a shutdown signal came (it was stopped while it
-  ran, waited for a restart or for a retry of its start) makes the wrapper exit with code 1 after the shutdown; a
+  ran, waited for a restart, for a retry of its start or for the shared lock) makes the wrapper exit with code 1 after the shutdown; a
   job that exits with code 0 during a shutdown has completed. A `restartPolicy: never` process that never
   started (a shutdown came while its start was retried) makes it exit with code 1 too.
 
