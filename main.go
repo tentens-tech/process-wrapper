@@ -207,6 +207,19 @@ func WaitReadiness() error {
 // StartProcessWrapper runs the commands of the config and returns the exit
 // code of the wrapper
 func StartProcessWrapper() int {
+	// The cleanup runs once: on return or before a failed job exits
+	var cleanups []func()
+	var cleanupOnce sync.Once
+	cleanup := func() {
+		cleanupOnce.Do(func() {
+			for i := len(cleanups) - 1; i >= 0; i-- {
+				cleanups[i]()
+			}
+		})
+	}
+	defer cleanup()
+	process.SetBeforeExit(cleanup)
+
 	pid := os.Getpid()
 	if pid != 1 {
 		log.WithFields(log.Fields{"name": "main", "pid": pid}).Warnf("Main process pid is not 1, signal notifier may work unproperly")
@@ -214,7 +227,7 @@ func StartProcessWrapper() int {
 			if err := os.WriteFile(pidFile, []byte(strconv.Itoa(pid)), 0o600); err != nil {
 				log.Warnf("Failed to create pid file %v, %v", pidFile, err)
 			} else {
-				defer removePidFile(pidFile)
+				cleanups = append(cleanups, func() { removePidFile(pidFile) })
 			}
 		}
 	}
@@ -243,14 +256,14 @@ func StartProcessWrapper() int {
 	} else {
 		close(phpDone)
 	}
-	defer func() {
+	cleanups = append(cleanups, func() {
 		phpCancel()
 		select {
 		case <-phpDone:
 		case <-time.After(5 * time.Second):
 			log.Warnf("phpscope didn't stop in 5s")
 		}
-	}()
+	})
 
 	var cfg config.Config
 	if configPath != "" {

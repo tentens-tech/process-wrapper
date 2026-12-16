@@ -711,7 +711,21 @@ func (c *Command) runOnce(ctx context.Context) bool {
 }
 
 // jobFailed stops process-wrapper when a job fails, replaced in tests
-var jobFailed = os.Exit
+var jobFailed = func(code int) {
+	if beforeExit != nil {
+		beforeExit()
+	}
+	os.Exit(code)
+}
+
+// beforeExit is the cleanup of the wrapper, run before a failed job stops it
+var beforeExit func()
+
+// SetBeforeExit sets the cleanup run before a failed job stops the wrapper
+// with os.Exit, which skips deferred calls. Set it before the commands start
+func SetBeforeExit(f func()) {
+	beforeExit = f
+}
 
 // PostStartHookRunner executes a hook command and sets the status to the state
 func (c *Command) PostStartHookRunner(ctx context.Context, envs map[string]string) bool {
