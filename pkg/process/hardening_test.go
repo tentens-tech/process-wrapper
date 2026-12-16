@@ -353,3 +353,28 @@ func TestCompletedJobKeepsLockAtOnce(t *testing.T) {
 	c.Run(ctx, &wg)
 	waitFor(t, "a keepalive of the completed job", func() bool { return keepalives.Load() > 0 })
 }
+
+// A shutdown that begins while the lease is being created doesn't start the job
+func TestJobGettingLockDoesNotStartAfterShutdown(t *testing.T) {
+	s := newTestState()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		s.SetShutdown()
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte("1"))
+	}))
+	defer srv.Close()
+	SharedLockURL = srv.URL
+
+	marker := filepath.Join(t.TempDir(), "ran")
+	c := &Command{Name: "migrate", Entrypoint: "touch", Args: []string{marker}, IsJob: true, s: s,
+		Readiness: &Probe{KeepSharedLock: &LockProbe{TTLDuration: "1s"}}}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	c.Run(context.Background(), &wg)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the job started after the shutdown began")
+	}
+	if !s.Failed() {
+		t.Fatal("a job that didn't start must fail the wrapper at exit")
+	}
+}

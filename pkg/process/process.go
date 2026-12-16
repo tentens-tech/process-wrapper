@@ -450,6 +450,12 @@ func (c *Command) AcquireSharedLock(ctx context.Context) bool {
 				continue
 			}
 
+			if lease != "" && c.s.IsShutdown() {
+				// The shutdown began while the lease was being created: the
+				// lease isn't kept alive and expires after its TTL
+				preStartLockLogger.Warnf("Shutdown while waiting for the lock")
+				return false
+			}
 			if lease != "" {
 				preStartLockLogger.Printf("Acquire a lease lock with ttl: %v", c.Readiness.KeepSharedLock.TTLDuration)
 				c.Readiness.KeepSharedLock.Lease = lease
@@ -658,7 +664,7 @@ func (c *Command) runOnce(ctx context.Context) bool {
 		// The process won't come back: exit code 0 without a kill by the
 		// wrapper is ready. Not during a shutdown: a ready state would write
 		// the readiness file again after the shutdown removed it
-		if !exit.stopped {
+		if !exit.stopped && !c.s.IsShutdown() {
 			c.s.SetState(c.Name, exit.succeeded())
 		}
 		return false
@@ -684,7 +690,7 @@ func (c *Command) runOnce(ctx context.Context) bool {
 		// ready, and the readiness file waits for at least one ready process.
 		// Not during a shutdown: the readiness file would be written again
 		c.completed = true
-		if !exit.stopped {
+		if !exit.stopped && !c.s.IsShutdown() {
 			c.s.SetState(c.Name, true)
 		}
 		terminationLogger.Printf("Job completed, time %v", runTime)
