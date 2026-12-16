@@ -48,7 +48,7 @@ docker-build-slim: ## Build the slim docker image (process-wrapper only)
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION)-slim -f deployment/docker/Dockerfile-slim . && \
 	echo "docker run --rm $(IMAGE):$(VERSION)-slim $(BINARY) -version"
 
-release-tag: ## Create and push a release tag, e.g. make release-tag TAG=v0.10.90
+release-tag: ## Create and push a release tag, e.g. make release-tag TAG=v1.0.1
 	@test -n "$(TAG)" || { echo "usage: make release-tag TAG=vX.Y.Z"; exit 1; }
 	@echo "$(TAG)" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$' || { echo "TAG must look like vX.Y.Z"; exit 1; }
 	git tag -a $(TAG) -m "Release $(TAG)"
