@@ -623,6 +623,23 @@ suite_lock() {
   start lock-url test/e2e/configs/lock-url.yaml -- -shared-lock-url http://127.0.0.1:18080
   waitcheck "-shared-lock-url" 30 ready
   finish
+
+  # a migration Job in two clusters: the second waits for the lock, runs once
+  # the first wrapper has exited and its lease expired, and both Jobs complete
+  start job-lock-a test/e2e/configs/job-lock.yaml; local ja=$CUR
+  waitcheck "job with a lock: first job started" 15 has_log 'msg="migrate-started'
+  start job-lock-b test/e2e/configs/job-lock.yaml -e HEALTH_SOCKET=:8112; local jb=$CUR
+  waitcheck "job with a lock: second job waits for the lock" 10 has_log "Wait a lock"
+  check "job with a lock: second job doesn't run meanwhile" no_log 'msg="migrate-started'
+  CUR=$ja
+  waitcheck "job with a lock: first wrapper exits after its job" 15 stopped
+  check "job with a lock: first exit code 0" exit_code 0
+  CUR=$jb
+  waitcheck "job with a lock: second job runs after the lease expired" 15 has_log 'msg="migrate-started'
+  waitcheck "job with a lock: second wrapper exits after its job" 15 stopped
+  check "job with a lock: second exit code 0" exit_code 0
+  check "job with a lock: second job completed" has_log 'Job completed'
+  finish "$ja"; finish "$jb"
   finish pw-fake
   STARTED=${STARTED/ fake / }
 }

@@ -384,7 +384,8 @@ wrapper acquires a lease in the shared lock server and keeps it alive while the 
 instances wait until the lease is released or expires. A completed job (`isJob`) or a `restartPolicy: never`
 process keeps the lease while the wrapper runs, so another instance doesn't run it again. When the wrapper
 exits because nothing is left to run, the lease expires after its TTL and another instance may run the job
-again: in a Deployment, use `-wait-for-signal` to keep it. A waiting (standby) process is excluded from
+again. That is what a Kubernetes Job per cluster needs, e.g. a migration: the Jobs run it one at a time and all of
+them complete (the migration must be idempotent). In a Deployment, use `-wait-for-signal` to keep the lease. A waiting (standby) process is excluded from
 `/readiness` and `/status`, so standby pods stay Ready and rolling updates don't get stuck.
 
 The lock server is a separate service, [tentens-tech/shared-lock](https://github.com/tentens-tech/shared-lock)
