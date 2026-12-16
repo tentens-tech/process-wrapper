@@ -46,6 +46,7 @@ var (
 	sharedLockURL            string
 	debug                    bool
 	wait                     bool
+	waitForSignal            bool
 	printVersion             bool
 	envoyDrain               bool
 	promMergeEmptyOnFailure  bool
@@ -97,6 +98,7 @@ func initFlags() {
 	flag.StringVar(&sharedLockURL, "shared-lock-url", DefaultSharedLockURL, "shared-lock server url, e.g. http://localhost:8191")
 	flag.BoolVar(&debug, "debug", false, "enable debug")
 	flag.BoolVar(&wait, "wait", false, "wait readiness")
+	flag.BoolVar(&waitForSignal, "wait-for-signal", false, "keep running until a signal when all commands have finished (default: exit with code 0)")
 	flag.BoolVar(&printVersion, "version", false, "prints version")
 	flag.BoolVar(&envoyDrain, "envoy-drain", false, "drain envoy listeners in case of preemption")
 	flag.BoolVar(&promMergeEmptyOnFailure, "prommerge-empty-on-failure", false, "return empty metric list if one of the targets failed")
@@ -278,12 +280,18 @@ func StartProcessWrapper() {
 	wg.Add(1)
 	wg.Wait()
 	log.Printf("All commands are completed")
-	waitForShutdown(ctx, state)
+	// By default the wrapper exits once nothing is left to run, so the
+	// container of a Kubernetes Job completes. -wait-for-signal keeps it
+	// running instead, for a pod whose container must not exit
+	if waitForSignal {
+		waitForShutdown(ctx, state)
+	}
 }
 
 // waitForShutdown keeps the wrapper running after its commands have finished
-// (completed jobs, restartPolicy: never) until a signal arrives: exiting
-// would make the kubelet restart the container and run the jobs again
+// (completed jobs, restartPolicy: never) until a signal arrives: in a pod of
+// a Deployment, exiting would make the kubelet restart the container and run
+// the jobs again
 func waitForShutdown(ctx context.Context, state *process.State) {
 	if ctx.Err() != nil || state.IsShutdown() {
 		return

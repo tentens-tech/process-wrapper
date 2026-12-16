@@ -136,6 +136,8 @@ Every file in [examples](examples) is self-contained and starts with a comment e
         wait until -readiness-file appears and exit (0 - ready, 1 - deadline exceeded)
   -wait-deadline duration
         wait deadline duration (default 2m0s)
+  -wait-for-signal
+        keep running until a signal when all commands have finished (default: exit with code 0)
 ```
 
 `-skip-commands` lets you keep one universal config with all possible processes and disable some of them per deployment.
@@ -239,7 +241,10 @@ interrupts the back-off.
   and counts as ready, a non-zero exit code stops the wrapper with exit code 1. A job killed by the wrapper (failed probe,
   memory limit) is restarted.
 
-The wrapper keeps running while there is nothing left to run; stop it with a signal.
+When nothing is left to run (all commands are completed jobs or `restartPolicy: never` processes), the
+wrapper exits with code 0, so the container of a Kubernetes Job completes. With `-wait-for-signal` it keeps
+running until a signal instead: use it in a pod of a Deployment, where an exit restarts the container and
+runs the jobs again.
 
 ### Health checks
 

@@ -1,4 +1,4 @@
-# Only a job: after it completes the wrapper keeps running until a signal
+# Only a job: after it completes the wrapper exits (with -wait-for-signal it keeps running until a signal)
 - name: "migrate"
   isJob: true
   entrypoint: "sh"

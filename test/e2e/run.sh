@@ -489,15 +489,25 @@ suite_lifecycle() {
   check "isJob: wrapper keeps running" eval 'running && get -f "localhost:8111/pidof?name=app"'
   finish
 
+  # a Kubernetes Job: the wrapper exits once the job is done
   start job-only test/e2e/configs/job-only.yaml
-  waitcheck "only a job: completed" 10 has_log 'Job completed'
-  sleep 2
-  check "only a job: wrapper keeps running" eval 'running && has_log "waiting for a signal"'
-  check "only a job: ready" code 200 localhost:8111/readiness
-  check "only a job: readiness file created" x test -f /tmp/started
-  docker kill -s TERM "$CUR" >/dev/null
-  waitcheck "only a job: SIGTERM stops the wrapper" 10 stopped
+  waitcheck "only a job: wrapper exits after the job" 10 stopped
   check "only a job: exit code 0" exit_code 0
+  check "only a job: completed" has_log 'Job completed'
+  check "only a job: all commands completed" has_log 'All commands are completed'
+  check "only a job: no wait for a signal" no_log 'waiting for a signal'
+  finish
+
+  # -wait-for-signal: a pod whose container must not exit
+  start job-only-wait test/e2e/configs/job-only.yaml -- -wait-for-signal
+  waitcheck "only a job, -wait-for-signal: completed" 10 has_log 'Job completed'
+  sleep 2
+  check "only a job, -wait-for-signal: wrapper keeps running" eval 'running && has_log "waiting for a signal"'
+  check "only a job, -wait-for-signal: ready" code 200 localhost:8111/readiness
+  check "only a job, -wait-for-signal: readiness file created" x test -f /tmp/started
+  docker kill -s TERM "$CUR" >/dev/null
+  waitcheck "only a job, -wait-for-signal: SIGTERM stops the wrapper" 10 stopped
+  check "only a job, -wait-for-signal: exit code 0" exit_code 0
   finish
 
   start job-fail test/e2e/configs/job-fail.yaml
