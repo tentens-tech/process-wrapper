@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -609,5 +610,107 @@ func TestDebugLinesWithoutFilter(t *testing.T) {
 	}
 	if strings.Join(got, "|") != "DEBUG auto debug" {
 		t.Fatalf("forwarded %q", got)
+	}
+}
+
+func TestNeverFailedMarksWrapperFailed(t *testing.T) {
+	code := stubJobFailed(t)
+	s := newTestState()
+	c := &Command{Name: "once", Entrypoint: "false", RestartPolicy: "never", s: s}
+	if c.runOnce(context.Background()) {
+		t.Fatal("restartPolicy: never must not restart the command")
+	}
+	if !s.Failed() || *code != -1 {
+		t.Fatalf("a failed never-command must fail the wrapper at exit, not stop it (failed %v, exit %v)", s.Failed(), *code)
+	}
+}
+
+func TestNeverCompletedDoesNotFailWrapper(t *testing.T) {
+	s := newTestState()
+	c := &Command{Name: "once", Entrypoint: "true", RestartPolicy: "never", s: s}
+	c.runOnce(context.Background())
+	if s.Failed() {
+		t.Fatal("a completed never-command must not fail the wrapper")
+	}
+}
+
+func TestNeverJobFailureStopsWrapper(t *testing.T) {
+	code := stubJobFailed(t)
+	c := &Command{Name: "job", Entrypoint: "false", IsJob: true, RestartPolicy: "never", s: newTestState()}
+	c.runOnce(context.Background())
+	if *code != 1 {
+		t.Fatalf("a failed job with restartPolicy: never must stop the wrapper with exit code 1, got %v", *code)
+	}
+}
+
+func TestJobStoppedOnShutdownFailsWrapper(t *testing.T) {
+	for _, policy := range []string{"", "never"} {
+		code := stubJobFailed(t)
+		s := newTestState()
+		ctx, cancel := context.WithCancel(context.Background())
+		c := &Command{Name: "job", Entrypoint: "sleep", Args: []string{"30"}, IsJob: true, RestartPolicy: policy, s: s}
+		time.AfterFunc(200*time.Millisecond, func() {
+			s.SetShutdown()
+			cancel()
+		})
+		if c.runOnce(ctx) {
+			t.Fatalf("restartPolicy %q: a job stopped on shutdown must not restart", policy)
+		}
+		cancel()
+		if !s.Failed() || *code != -1 {
+			t.Fatalf("restartPolicy %q: a job stopped before it completed must fail the wrapper at exit (failed %v, exit %v)", policy, s.Failed(), *code)
+		}
+	}
+}
+
+// The output still in the pipes when the command exits is logged before
+// runOnce returns, so the wrapper doesn't exit without it
+func TestOutputReadToTheEndBeforeReturn(t *testing.T) {
+	code := stubJobFailed(t)
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+	const lines = 20000
+	script := `i=0; while [ $i -lt 20000 ]; do echo "line-$i"; i=$((i+1)); done; echo LAST-LINE >&2; exit 3`
+	c := &Command{Name: "job", Entrypoint: "sh", Args: []string{"-c", script}, IsJob: true, s: newTestState()}
+	c.runOnce(context.Background())
+	if *code != 1 {
+		t.Fatalf("the job must fail, exit %v", *code)
+	}
+	var got int
+	last := false
+	for _, e := range hook.AllEntries() {
+		if strings.HasPrefix(e.Message, "line-") {
+			got++
+		}
+		if strings.TrimSpace(e.Message) == "LAST-LINE" {
+			last = true
+		}
+	}
+	if got != lines || !last {
+		t.Fatalf("output lost before return: %v of %v lines, last line %v", got, lines, last)
+	}
+}
+
+// A process outside the process group of the command that still holds the
+// pipes doesn't block the command for longer than the drain timeout
+func TestOutputWaitIsBounded(t *testing.T) {
+	cmd := exec.Command("true")
+	o, err := newCommandOutput(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.close()
+	// The write ends stay open: the reads never get EOF
+	o.forward(&Command{Name: "held"}, 1)
+	start := time.Now()
+	if o.wait(100 * time.Millisecond) {
+		t.Fatal("wait must time out while the pipes are held open")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("wait is not bounded by its timeout")
+	}
+	o.close()
+	if !o.wait(2 * time.Second) {
+		t.Fatal("closing the pipes must stop the forwarding")
 	}
 }

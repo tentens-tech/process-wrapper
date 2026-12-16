@@ -1,0 +1,121 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"process-wrapper/pkg/process"
+)
+
+// newTestState returns a wrapper state with its health endpoint on a free
+// port and its readiness file in a temporary directory
+func newTestState(t *testing.T) *process.State {
+	t.Helper()
+	t.Setenv("HEALTH_SOCKET", "127.0.0.1:0")
+	dir, err := os.MkdirTemp("", "pw-main-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The readiness file goroutine outlives the test: don't fail on its file
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return process.NewState(filepath.Join(dir, "started"), false)
+}
+
+// runAsync runs runCommands in the background and returns its exit code channel
+func runAsync(ctx context.Context, commands []process.Command, skip []string, state *process.State, keepRunning bool) <-chan int {
+	done := make(chan int, 1)
+	go func() { done <- runCommands(ctx, commands, skip, state, keepRunning) }()
+	return done
+}
+
+func waitCode(t *testing.T, done <-chan int, timeout time.Duration) int {
+	t.Helper()
+	select {
+	case code := <-done:
+		return code
+	case <-time.After(timeout):
+		t.Fatalf("runCommands didn't return in %v", timeout)
+		return -1
+	}
+}
+
+func testContext(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	return ctx, cancel
+}
+
+func TestRunCommandsNoCommands(t *testing.T) {
+	ctx, _ := testContext(t)
+	if code := runCommands(ctx, nil, nil, newTestState(t), false); code != 1 {
+		t.Fatalf("an empty config must exit with code 1, got %v", code)
+	}
+}
+
+func TestRunCommandsExitsWhenJobsComplete(t *testing.T) {
+	ctx, _ := testContext(t)
+	commands := []process.Command{{Name: "migrate", Entrypoint: "true", IsJob: true}}
+	if code := waitCode(t, runAsync(ctx, commands, nil, newTestState(t), false), 10*time.Second); code != 0 {
+		t.Fatalf("completed jobs must exit with code 0, got %v", code)
+	}
+}
+
+func TestRunCommandsEveryCommandSkipped(t *testing.T) {
+	ctx, _ := testContext(t)
+	commands := []process.Command{{Name: "app", Entrypoint: "sleep", Args: []string{"30"}}}
+	if code := waitCode(t, runAsync(ctx, commands, []string{"app"}, newTestState(t), false), 5*time.Second); code != 0 {
+		t.Fatalf("nothing to run must exit with code 0, got %v", code)
+	}
+}
+
+func TestRunCommandsOnceFailed(t *testing.T) {
+	ctx, _ := testContext(t)
+	commands := []process.Command{{Name: "once", Entrypoint: "false", RestartPolicy: "never"}}
+	if code := waitCode(t, runAsync(ctx, commands, nil, newTestState(t), false), 10*time.Second); code != 1 {
+		t.Fatalf("a failed never-command must exit with code 1, got %v", code)
+	}
+}
+
+func TestRunCommandsWaitForSignal(t *testing.T) {
+	ctx, cancel := testContext(t)
+	commands := []process.Command{{Name: "migrate", Entrypoint: "true", IsJob: true}}
+	done := runAsync(ctx, commands, nil, newTestState(t), true)
+	select {
+	case code := <-done:
+		t.Fatalf("-wait-for-signal must keep running after the jobs, returned %v", code)
+	case <-time.After(1500 * time.Millisecond):
+	}
+	cancel()
+	if code := waitCode(t, done, 5*time.Second); code != 0 {
+		t.Fatalf("a signal after completed jobs must exit with code 0, got %v", code)
+	}
+}
+
+func TestRunCommandsWaitForSignalStopsOnShutdown(t *testing.T) {
+	ctx, _ := testContext(t)
+	state := newTestState(t)
+	commands := []process.Command{{Name: "migrate", Entrypoint: "true", IsJob: true}}
+	done := runAsync(ctx, commands, nil, state, true)
+	time.Sleep(500 * time.Millisecond)
+	state.SetShutdown()
+	if code := waitCode(t, done, 5*time.Second); code != 0 {
+		t.Fatalf("a graceful shutdown after completed jobs must exit with code 0, got %v", code)
+	}
+}
+
+func TestRemovePidFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pid")
+	if err := os.WriteFile(path, []byte("42"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removePidFile(path)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("pid file must be removed, %v", err)
+	}
+	// A missing file is not an error
+	removePidFile(path)
+}

@@ -63,6 +63,7 @@ func HealthRun(name string, h Health) bool {
 type State struct {
 	Shutdown         bool
 	Preempted        bool
+	failed           bool
 	envoyDrain       bool
 	ReadinessFile    string
 	PreemptedCancel  context.CancelFunc
@@ -123,6 +124,22 @@ func (s *State) SetShutdown() {
 	s.Lock()
 	defer s.Unlock()
 	s.Shutdown = true
+}
+
+// SetFailed records that a command which runs once (a job, restartPolicy:
+// never) failed or was stopped before it completed
+func (s *State) SetFailed() {
+	s.Lock()
+	defer s.Unlock()
+	s.failed = true
+}
+
+// Failed reports whether a command which runs once failed or was stopped
+// before it completed: the wrapper then exits with code 1
+func (s *State) Failed() bool {
+	s.RLock()
+	defer s.RUnlock()
+	return s.failed
 }
 
 func (s *State) SetState(name string, status bool) {

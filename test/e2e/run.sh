@@ -404,6 +404,10 @@ suite_flags() {
   start invalid test/e2e/configs/invalid.yaml
   waitcheck "invalid config: exits with an error" 10 eval 'stopped && ! exit_code 0 && has_log "Unmarshal yaml config"'
   finish
+
+  start no-config -
+  waitcheck "no config: exits with code 1" 10 eval 'stopped && exit_code 1 && has_log "No commands in the config"'
+  finish
 }
 
 suite_events() {
@@ -514,6 +518,20 @@ suite_lifecycle() {
   waitcheck "isJob: failed job stops the wrapper" 15 stopped
   check "isJob: exit code 1" exit_code 1
   check "isJob: failure logged" has_log 'Job failed'
+  finish
+
+  start job-stopped test/e2e/configs/job-long.yaml
+  waitcheck "isJob: job started" 10 has_log 'Run command'
+  docker kill -s TERM "$CUR" >/dev/null
+  waitcheck "isJob: SIGTERM stops a running job" 15 stopped
+  check "isJob: job stopped before it completed -> exit code 1" exit_code 1
+  check "isJob: stop logged" has_log 'Job stopped on shutdown before it completed'
+  finish
+
+  start never-only test/e2e/configs/never-only.yaml
+  waitcheck "only a failed never process: wrapper exits" 10 stopped
+  check "only a failed never process: exit code 1" exit_code 1
+  check "only a failed never process: ran once" eval '[ $(count_log "msg=\"once-ran") = 1 ]'
   finish
 
   start never test/e2e/configs/restart-never.yaml

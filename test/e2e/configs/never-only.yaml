@@ -1,0 +1,5 @@
+# Only a restartPolicy: never process that fails: the wrapper exits with code 1
+- name: "once"
+  restartPolicy: "never"
+  entrypoint: "sh"
+  args: ["-c", "echo once-ran; exit 3"]

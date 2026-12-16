@@ -98,7 +98,7 @@ func initFlags() {
 	flag.StringVar(&sharedLockURL, "shared-lock-url", DefaultSharedLockURL, "shared-lock server url, e.g. http://localhost:8191")
 	flag.BoolVar(&debug, "debug", false, "enable debug")
 	flag.BoolVar(&wait, "wait", false, "wait readiness")
-	flag.BoolVar(&waitForSignal, "wait-for-signal", false, "keep running until a signal when all commands have finished (default: exit with code 0)")
+	flag.BoolVar(&waitForSignal, "wait-for-signal", false, "keep running after all commands have finished, until a signal (default: exit)")
 	flag.BoolVar(&printVersion, "version", false, "prints version")
 	flag.BoolVar(&envoyDrain, "envoy-drain", false, "drain envoy listeners in case of preemption")
 	flag.BoolVar(&promMergeEmptyOnFailure, "prommerge-empty-on-failure", false, "return empty metric list if one of the targets failed")
@@ -182,7 +182,9 @@ func main() {
 	if pyroscopeURL != "" {
 		Pyroscope()
 	}
-	StartProcessWrapper()
+	if code := StartProcessWrapper(); code != 0 {
+		os.Exit(code)
+	}
 }
 
 func WaitReadiness() error {
@@ -202,13 +204,17 @@ func WaitReadiness() error {
 	}
 }
 
-func StartProcessWrapper() {
+// StartProcessWrapper runs the commands of the config and returns the exit
+// code of the wrapper
+func StartProcessWrapper() int {
 	pid := os.Getpid()
 	if pid != 1 {
 		log.WithFields(log.Fields{"name": "main", "pid": pid}).Warnf("Main process pid is not 1, signal notifier may work unproperly")
 		if pidFile != "" {
 			if err := os.WriteFile(pidFile, []byte(strconv.Itoa(pid)), 0o600); err != nil {
 				log.Warnf("Failed to create pid file %v, %v", pidFile, err)
+			} else {
+				defer removePidFile(pidFile)
 			}
 		}
 	}
@@ -275,16 +281,39 @@ func StartProcessWrapper() {
 	})
 	go state.PromMergeHandler(config.PromTargets(commands), merger)
 
-	wg := sync.WaitGroup{}
-	go process.NewSchedule(ctx, commands, strings.Split(skipCommands, ","), sharedLockURL, state, &wg)
+	return runCommands(ctx, commands, strings.Split(skipCommands, ","), state, waitForSignal)
+}
+
+// runCommands runs the commands until all of them have finished and returns
+// the exit code of the wrapper: 1 when there are no commands or a command
+// which runs once (a job, restartPolicy: never) failed or was stopped before
+// it completed. By default it returns once nothing is left to run, so the
+// container of a Kubernetes Job completes. keepRunning (-wait-for-signal)
+// waits for a signal instead, for a pod whose container must not exit
+func runCommands(ctx context.Context, commands []process.Command, skip []string, state *process.State, keepRunning bool) int {
+	if len(commands) == 0 {
+		log.Errorf("No commands in the config")
+		return 1
+	}
+	var wg sync.WaitGroup
+	// Add before NewSchedule starts: it calls wg.Done when it has scheduled the commands
 	wg.Add(1)
+	go process.NewSchedule(ctx, commands, skip, sharedLockURL, state, &wg)
 	wg.Wait()
 	log.Printf("All commands are completed")
-	// By default the wrapper exits once nothing is left to run, so the
-	// container of a Kubernetes Job completes. -wait-for-signal keeps it
-	// running instead, for a pod whose container must not exit
-	if waitForSignal {
+	if keepRunning {
 		waitForShutdown(ctx, state)
+	}
+	if state.Failed() {
+		log.Errorf("A command that runs once failed or was stopped before it completed")
+		return 1
+	}
+	return 0
+}
+
+func removePidFile(path string) {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		log.Warnf("Failed to remove pid file %v, %v", path, err)
 	}
 }
 
