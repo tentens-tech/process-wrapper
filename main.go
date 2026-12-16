@@ -281,7 +281,7 @@ func StartProcessWrapper() int {
 	})
 	go state.PromMergeHandler(config.PromTargets(commands), merger)
 
-	return runCommands(ctx, commands, strings.Split(skipCommands, ","), state, waitForSignal)
+	return runCommands(ctx, commands, splitList(skipCommands), state, waitForSignal)
 }
 
 // runCommands runs the commands until all of them have finished and returns
@@ -293,6 +293,17 @@ func StartProcessWrapper() int {
 func runCommands(ctx context.Context, commands []process.Command, skip []string, state *process.State, keepRunning bool) int {
 	if len(commands) == 0 {
 		log.Errorf("No commands in the config")
+		return 1
+	}
+	named := 0
+	for _, c := range commands {
+		if c.Name != "" {
+			named++
+		}
+	}
+	// A command without a name is skipped, as it always was
+	if named == 0 {
+		log.Errorf("No commands with a name in the config")
 		return 1
 	}
 	var wg sync.WaitGroup
@@ -309,6 +320,17 @@ func runCommands(ctx context.Context, commands []process.Command, skip []string,
 		return 1
 	}
 	return 0
+}
+
+// splitList splits a comma-separated list, without empty items
+func splitList(s string) []string {
+	var items []string
+	for _, item := range strings.Split(s, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
 }
 
 func removePidFile(path string) {

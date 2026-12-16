@@ -25,7 +25,10 @@ func (c JSONEnv) Load() []process.Command {
 	}
 	err = json.Unmarshal([]byte(configJSONString), &commands)
 	if err != nil {
+		// Commands decoded before the error are dropped too: a partly
+		// loaded config must not run
 		log.Errorf("Unmarshal json env config error, %v", err)
+		return nil
 	}
 	// Don't log the config itself: it may contain secrets in envs
 	log.Printf("Loaded %v commands from %v env", len(commands), ConfigEnv)

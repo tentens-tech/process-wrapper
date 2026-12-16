@@ -653,9 +653,9 @@ func TestJobStoppedOnShutdownFailsWrapper(t *testing.T) {
 			s.SetShutdown()
 			cancel()
 		})
-		if c.runOnce(ctx) {
-			t.Fatalf("restartPolicy %q: a job stopped on shutdown must not restart", policy)
-		}
+		var wg sync.WaitGroup
+		wg.Add(1)
+		c.Run(ctx, &wg)
 		cancel()
 		if !s.Failed() || *code != -1 {
 			t.Fatalf("restartPolicy %q: a job stopped before it completed must fail the wrapper at exit (failed %v, exit %v)", policy, s.Failed(), *code)
@@ -663,9 +663,73 @@ func TestJobStoppedOnShutdownFailsWrapper(t *testing.T) {
 	}
 }
 
+// A job that waits for a retry of its start when the shutdown comes didn't complete
+func TestJobStoppedWhileRetryingStartFailsWrapper(t *testing.T) {
+	s := newTestState()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := &Command{Name: "job", Entrypoint: "/nonexistent/migrate", IsJob: true, s: s}
+	time.AfterFunc(300*time.Millisecond, func() {
+		s.SetShutdown()
+		cancel()
+	})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	c.Run(ctx, &wg)
+	if !s.Failed() {
+		t.Fatal("a job that never started must fail the wrapper at exit")
+	}
+}
+
+func TestCompletedJobDoesNotFailWrapper(t *testing.T) {
+	s := newTestState()
+	for _, policy := range []string{"", "never"} {
+		c := &Command{Name: "job-" + policy, Entrypoint: "true", IsJob: true, RestartPolicy: policy, s: s}
+		var wg sync.WaitGroup
+		wg.Add(1)
+		c.Run(context.Background(), &wg)
+	}
+	if s.Failed() {
+		t.Fatal("completed jobs must not fail the wrapper")
+	}
+}
+
+func TestNeverFinished(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		job       bool
+		r         runResult
+		exit      int
+		failed    bool
+		completed bool
+	}{
+		{"job completed", true, runResult{code: 0}, -1, false, true},
+		{"job failed", true, runResult{code: 3}, 1, false, false},
+		{"job killed by the wrapper, exit 0", true, runResult{code: 0, killed: true}, 1, false, false},
+		{"job stopped on shutdown", true, runResult{code: -1, stopped: true}, -1, false, false},
+		{"process completed", false, runResult{code: 0}, -1, false, false},
+		{"process failed", false, runResult{code: 3}, -1, true, false},
+		{"process killed by the wrapper, exit 0", false, runResult{code: 0, killed: true}, -1, true, false},
+		{"process stopped on shutdown", false, runResult{code: -1, stopped: true}, -1, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := stubJobFailed(t)
+			s := newTestState()
+			c := &Command{Name: "once", IsJob: tc.job, RestartPolicy: "never", s: s}
+			c.neverFinished(tc.r, time.Now(), log.WithFields(log.Fields{}))
+			if *code != tc.exit || s.Failed() != tc.failed || c.completed != tc.completed {
+				t.Fatalf("exit %v (want %v), failed %v (want %v), completed %v (want %v)",
+					*code, tc.exit, s.Failed(), tc.failed, c.completed, tc.completed)
+			}
+		})
+	}
+}
+
 // The output still in the pipes when the command exits is logged before
 // runOnce returns, so the wrapper doesn't exit without it
 func TestOutputReadToTheEndBeforeReturn(t *testing.T) {
+	// Lines are forwarded through the logger only in the default format
+	t.Setenv("LOG_FORMAT", "")
 	code := stubJobFailed(t)
 	hook := logtest.NewGlobal()
 	defer hook.Reset()

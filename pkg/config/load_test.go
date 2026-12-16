@@ -141,6 +141,14 @@ func TestJSONEnvInvalid(t *testing.T) {
 	}
 }
 
+// A config that fails to decode doesn't run the commands decoded before the error
+func TestJSONEnvPartlyInvalid(t *testing.T) {
+	t.Setenv(ConfigEnv, `[{"name":"job","entrypoint":"true","isJob":true,"replicas":"oops"}]`)
+	if commands := (JSONEnv{Env: ConfigEnv}).Load(); len(commands) != 0 {
+		t.Errorf("a partly decoded config must not produce commands, got %+v", commands)
+	}
+}
+
 func TestFileLoadMissingFile(t *testing.T) {
 	if commands := (File{Path: filepath.Join(t.TempDir(), "nope.yaml")}).Load(); len(commands) != 0 {
 		t.Errorf("missing file must produce no commands, got %+v", commands)
