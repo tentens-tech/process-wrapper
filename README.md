@@ -252,7 +252,9 @@ When nothing is left to run (all commands are completed jobs or `restartPolicy: 
 `-skip-commands` disables every command), the wrapper exits, so the container of a Kubernetes Job completes:
 with code 0, or 1 when one of them failed or was stopped before it completed. An empty or unreadable config,
 or one without a command with a `name`, exits with code 1 (a command without a `name` is skipped). With `-wait-for-signal` the wrapper keeps running until a signal instead: use it in a pod
-of a Deployment whose commands all finish, where an exit restarts the container and runs the jobs again. A
+of a Deployment, or in a native sidecar (an init container with `restartPolicy: Always`), whose commands all
+finish, where an exit restarts the container and runs the jobs again. With `HANDLE_TERMINATION`, a job that
+hasn't completed when the main container exits makes the wrapper exit with code 1 too. A
 job that exits quickly may finish before the readiness file is written: don't wait for it with `-wait` in
 a Kubernetes Job. Before it goes on, the wrapper reads the output of an exited command to the end, for at most 5s:
 the rest of the output is lost when that time runs out, e.g. when a process outside the process group of the

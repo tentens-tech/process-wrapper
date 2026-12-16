@@ -299,7 +299,8 @@ func runCommands(ctx context.Context, commands []process.Command, skip []string,
 			named++
 		}
 	}
-	// A command without a name is skipped, as it always was
+	// A command without a name is skipped (before, only while -skip-commands
+	// was empty: its empty item matched the empty name)
 	if named == 0 {
 		log.Errorf("No commands with a name in the config")
 		return 1

@@ -725,6 +725,7 @@ func TestNeverFinished(t *testing.T) {
 		{"job failed", true, runResult{code: 3}, 1, false, false},
 		{"job killed by the wrapper, exit 0", true, runResult{code: 0, killed: true}, 1, false, false},
 		{"job stopped on shutdown", true, runResult{code: -1, stopped: true}, -1, false, false},
+		{"job killed by the wrapper during a shutdown", true, runResult{code: -1, killed: true, stopped: true}, -1, false, false},
 		{"job completed during a shutdown", true, runResult{code: 0, stopped: true}, -1, false, true},
 		{"process completed", false, runResult{code: 0}, -1, false, true},
 		{"process failed", false, runResult{code: 3}, -1, true, true},

@@ -489,7 +489,9 @@ func (c *Command) neverFinished(r runResult, runTime time.Duration, logger *log.
 	switch {
 	case c.IsJob && r.succeeded():
 		c.completed = true
-	case c.IsJob && r.stopped && !r.killed:
+	case c.IsJob && r.stopped:
+		// Also a kill by the wrapper: the graceful shutdown of the other
+		// commands goes on, Run fails the exit code
 		logger.Warnf("Job stopped on shutdown before it completed, time %v", runTime)
 	case c.IsJob:
 		logger.Errorf("Job failed, time %v", runTime)
@@ -654,8 +656,11 @@ func (c *Command) runOnce(ctx context.Context) bool {
 		terminationLogger.Warnf("Restart policy is 'never', do not restart")
 		c.neverFinished(exit, runTime, terminationLogger)
 		// The process won't come back: exit code 0 without a kill by the
-		// wrapper is ready
-		c.s.SetState(c.Name, exit.succeeded())
+		// wrapper is ready. Not during a shutdown: a ready state would write
+		// the readiness file again after the shutdown removed it
+		if !exit.stopped {
+			c.s.SetState(c.Name, exit.succeeded())
+		}
 		return false
 	}
 
@@ -676,9 +681,12 @@ func (c *Command) runOnce(ctx context.Context) bool {
 			return false
 		}
 		// A completed job counts as ready: it must not keep the pod not
-		// ready, and the readiness file waits for at least one ready process
+		// ready, and the readiness file waits for at least one ready process.
+		// Not during a shutdown: the readiness file would be written again
 		c.completed = true
-		c.s.SetState(c.Name, true)
+		if !exit.stopped {
+			c.s.SetState(c.Name, true)
+		}
 		terminationLogger.Printf("Job completed, time %v", runTime)
 		return false
 	}
@@ -718,7 +726,7 @@ func (c *Command) afterExit(ctx context.Context, exit runResult, never bool, pid
 	// the next run, share probe state with it or set the readiness of a
 	// command that has finished. A probe is bounded by its timeout and the
 	// process is already reaped
-	jobFails := c.IsJob && !exit.succeeded() && (!exit.stopped || exit.killed) && (never || !exit.killed)
+	jobFails := c.IsJob && !exit.succeeded() && !exit.stopped && (never || !exit.killed)
 	if !jobFails {
 		<-healthDone
 	}
