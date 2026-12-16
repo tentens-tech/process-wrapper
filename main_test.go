@@ -10,11 +10,21 @@ import (
 	"process-wrapper/pkg/process"
 )
 
+// TestMain serves the health endpoints of the test states on free ports.
+// The endpoint goroutine reads HEALTH_SOCKET after NewState returns and
+// outlives the test, so it is set for the whole run: with t.Setenv a late
+// read gets the default :8111 and a second listener there exits the binary
+func TestMain(m *testing.M) {
+	if err := os.Setenv("HEALTH_SOCKET", "127.0.0.1:0"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
 // newTestState returns a wrapper state with its health endpoint on a free
 // port and its readiness file in a temporary directory
 func newTestState(t *testing.T) *process.State {
 	t.Helper()
-	t.Setenv("HEALTH_SOCKET", "127.0.0.1:0")
 	dir, err := os.MkdirTemp("", "pw-main-test")
 	if err != nil {
 		t.Fatal(err)
