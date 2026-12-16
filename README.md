@@ -254,7 +254,8 @@ or one without a command with a `name`, exits with code 1 (a command without a `
 of a Deployment whose commands all finish, where an exit restarts the container and runs the jobs again. A
 job that exits quickly may finish before the readiness file is written: don't wait for it with `-wait` in
 a Kubernetes Job. Before it goes on, the wrapper reads the output of an exited command to the end, for at most 5s:
-output is lost only if a process outside the process group of the command keeps its stdout or stderr open.
+the rest of the output is lost when that time runs out, e.g. when a process outside the process group of the
+command keeps its stdout or stderr open.
 
 ### Health checks
 
