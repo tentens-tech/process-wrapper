@@ -30,6 +30,10 @@ const (
 	// MaxOutputLineBytes bounds how much of one output line of a command is
 	// held in memory, longer lines are logged in parts
 	MaxOutputLineBytes = 64 * 1024
+	// OutputDrainTimeout bounds the wait for the rest of the output of a
+	// command that has exited, e.g. when a process outside its process group
+	// still holds the pipes
+	OutputDrainTimeout = 5 * time.Second
 	// StartRetryMinDelay and StartRetryMaxDelay bound the backoff between
 	// attempts to start a command that fails to start
 	StartRetryMinDelay                 = time.Second
@@ -85,6 +89,9 @@ type Command struct {
 	TerminationGracePeriod Duration `yaml:"terminationGracePeriod"`
 	// startBackoff is the current delay between failed start attempts
 	startBackoff time.Duration
+	// completed is set when a job has run to completion or a restartPolicy:
+	// never command has run (see Run)
+	completed bool
 	// backoff tracks the restart back-off across restarts, per replica.
 	// Lazy-initialised by backoffStateOf() — never access this field directly.
 	backoff *backoffState
@@ -215,6 +222,10 @@ func NewSchedule(ctx context.Context, commands []Command, skipCommands []string,
 
 	schedule := func(commands []Command) {
 		for i := 0; i < len(commands); i++ {
+			if commands[i].Name == "" {
+				log.Errorf("Skip command %v without a name", commands[i].String())
+				continue
+			}
 			if sliceContains(skipCommands, commands[i].Name) {
 				log.Warnf("Skip %v command", commands[i].Name)
 				continue
@@ -241,6 +252,9 @@ func NewSchedule(ctx context.Context, commands []Command, skipCommands []string,
 	}
 
 	schedule(commands)
+	if len(commandList) == 0 {
+		log.Warnf("No commands to run, every command is skipped")
+	}
 
 	log.WithFields(log.Fields{"commands": fmt.Sprintf("%v", commandList)}).Printf("Wait all commands to complete")
 	wg.Done()
@@ -393,11 +407,14 @@ func (c *Command) CreateLease(ttlDuration string) (string, error) {
 	return "", nil
 }
 
-func (c *Command) AcquireSharedLock(ctx context.Context) {
+// AcquireSharedLock waits for the shared lock of the command, if it has one,
+// and reports whether the command may start: false when a shutdown began or
+// ctx was cancelled while it waited
+func (c *Command) AcquireSharedLock(ctx context.Context) bool {
 	preStartLockLogger := log.WithFields(log.Fields{"name": c.Name, "command": c.String(), "key": "/" + c.Name})
 	if c.Readiness == nil || c.Readiness.KeepSharedLock == nil {
 		preStartLockLogger.Debugf("Shared lock is disabled")
-		return
+		return true
 	}
 	var err error
 	var lease string
@@ -418,8 +435,14 @@ func (c *Command) AcquireSharedLock(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			preStartLockLogger.Errorf("Command context was closed")
-			return
+			return false
 		default:
+			// A graceful shutdown cancels ctx only after its deadline: the
+			// command must not start once it has begun
+			if c.s.IsShutdown() {
+				preStartLockLogger.Warnf("Shutdown while waiting for the lock")
+				return false
+			}
 			lease, err = c.CreateLease(c.Readiness.KeepSharedLock.TTLDuration)
 			if err != nil {
 				preStartLockLogger.Errorf("Failed to create a lease, %v", err)
@@ -427,11 +450,17 @@ func (c *Command) AcquireSharedLock(ctx context.Context) {
 				continue
 			}
 
+			if lease != "" && c.s.IsShutdown() {
+				// The shutdown began while the lease was being created: the
+				// lease isn't kept alive and expires after its TTL
+				preStartLockLogger.Warnf("Shutdown while waiting for the lock")
+				return false
+			}
 			if lease != "" {
 				preStartLockLogger.Printf("Acquire a lease lock with ttl: %v", c.Readiness.KeepSharedLock.TTLDuration)
 				c.Readiness.KeepSharedLock.Lease = lease
 				metrics.SidecarAcquireLockTotal.WithLabelValues("success", c.Name, c.Entrypoint).Inc()
-				return
+				return true
 			}
 			once.Do(func() {
 				preStartLockLogger.Warnf("Wait a lock")
@@ -441,9 +470,52 @@ func (c *Command) AcquireSharedLock(ctx context.Context) {
 	}
 }
 
+// runResult is the result of one run of a command, as known when it exited
+type runResult struct {
+	code int
+	// killed by the wrapper: a failed probe or the memory limit
+	killed bool
+	// stopped by a shutdown
+	stopped bool
+}
+
+// succeeded reports whether the command exited with code 0 and wasn't
+// killed by the wrapper: also during a shutdown, the command has finished
+func (r runResult) succeeded() bool {
+	return r.code == 0 && !r.killed
+}
+
+// neverFinished records the result of a restartPolicy: never command, which
+// won't run again: a failed job, also one killed by the wrapper, stops the
+// wrapper like any failed job; a job stopped on shutdown is not completed
+// (see Run); another command that failed or was killed by the wrapper makes
+// the wrapper exit with code 1 at the end. A command that isn't a job,
+// stopped on shutdown, is not a failure
+func (c *Command) neverFinished(r runResult, runTime time.Duration, logger *log.Entry) {
+	switch {
+	case c.IsJob && r.succeeded():
+		c.completed = true
+	case c.IsJob && r.stopped:
+		// Also a kill by the wrapper: the graceful shutdown of the other
+		// commands goes on, Run fails the exit code
+		logger.Warnf("Job stopped on shutdown before it completed, time %v", runTime)
+	case c.IsJob:
+		logger.Errorf("Job failed, time %v", runTime)
+		jobFailed(1)
+	default:
+		// It has run: its result is final
+		c.completed = true
+		if r.killed || (!r.stopped && r.code != 0) {
+			c.s.SetFailed()
+		}
+	}
+}
+
 // keepSharedLock keeps the shared lock of a command that has finished for
-// good (a completed job, restartPolicy: never) until shutdown: with the
-// lease expired, another instance would take the lock and run it again
+// good (a completed job, restartPolicy: never) while the wrapper runs: with
+// the lease expired, another instance would take the lock and run it again.
+// By default the wrapper exits once nothing is left to run and the lease
+// expires after its TTL; -wait-for-signal keeps it until shutdown
 func (c *Command) keepSharedLock(ctx context.Context) {
 	if c.Readiness == nil || c.Readiness.KeepSharedLock == nil || c.Readiness.KeepSharedLock.Lease == "" {
 		return
@@ -452,7 +524,10 @@ func (c *Command) keepSharedLock(ctx context.Context) {
 	if period <= 0 {
 		period = time.Second * ProbePeriodSeconds
 	}
-	log.WithFields(log.Fields{"name": c.Name}).Printf("Command finished, keep the shared lock until shutdown")
+	log.WithFields(log.Fields{"name": c.Name}).Printf("Command finished, keep the shared lock while the wrapper runs")
+	// Keep the lease alive at once: the command may have run for a while
+	// since the last keepalive of its probes
+	c.Readiness.KeepSharedLock.Run(c.Name)
 	for c.sleepUnlessShutdown(ctx, period) {
 		c.Readiness.KeepSharedLock.Run(c.Name)
 	}
@@ -463,6 +538,14 @@ func (c *Command) keepSharedLock(ctx context.Context) {
 func (c *Command) Run(ctx context.Context, wg *sync.WaitGroup) {
 	defer wg.Done()
 	for c.runOnce(ctx) {
+	}
+	// A job that didn't complete (stopped on shutdown while it ran, waited
+	// for a restart or for a retry of its start) or a restartPolicy: never
+	// command that never ran (waited for a retry of its start) makes the
+	// wrapper exit with code 1
+	if (c.IsJob || normalizeRestartPolicy(c.RestartPolicy) == RestartPolicyNewer) && !c.completed {
+		log.WithFields(log.Fields{"name": c.Name}).Warnf("Command which runs once didn't complete")
+		c.s.SetFailed()
 	}
 }
 
@@ -483,21 +566,13 @@ func (c *Command) runOnce(ctx context.Context) bool {
 
 	// logs: false leaves stdout/stderr unset, os/exec connects them to os.DevNull
 	logsEnabled := c.LogsEnabled()
-	var stdoutReader, stderrReader *bufio.Reader
+	var output *commandOutput
 	if logsEnabled {
-		var stdout, stderr io.ReadCloser
-		stdout, err = cmd.StdoutPipe()
+		output, err = newCommandOutput(cmd)
 		if err != nil {
-			return c.startFailed(ctx, preStartLogger, fmt.Errorf("cannot connect command stdout, %w", err))
+			return c.startFailed(ctx, preStartLogger, err)
 		}
-		defer stdout.Close()
-		stdoutReader = bufio.NewReaderSize(stdout, MaxOutputLineBytes)
-		stderr, err = cmd.StderrPipe()
-		if err != nil {
-			return c.startFailed(ctx, preStartLogger, fmt.Errorf("cannot connect command stderr, %w", err))
-		}
-		defer stderr.Close()
-		stderrReader = bufio.NewReaderSize(stderr, MaxOutputLineBytes)
+		defer output.close()
 	} else {
 		preStartLogger.Debugf("Logs disabled for command, stdout/stderr will not be forwarded")
 	}
@@ -511,13 +586,21 @@ func (c *Command) runOnce(ctx context.Context) bool {
 	if err = checkStartable(cmd); err != nil {
 		return c.startFailed(ctx, preStartLogger, err)
 	}
-	c.AcquireSharedLock(ctx)
+	if !c.AcquireSharedLock(ctx) {
+		preStartLogger.Warnf("Shutdown while waiting for the shared lock, do not start the command")
+		return false
+	}
 
 	preStartLogger.Debugf("Schedule command")
 	if err = cmd.Start(); err != nil {
 		return c.startFailed(ctx, preStartLogger, err)
 	}
 	c.startBackoff = 0
+	if logsEnabled {
+		// The command has its own copies of the pipe write ends: the reads
+		// get EOF once it and its descendants have exited
+		output.closeWriters()
+	}
 
 	ctxRoutines, cancelRoutines := context.WithCancel(context.Background())
 	pid := cmd.Process.Pid
@@ -530,8 +613,7 @@ func (c *Command) runOnce(ctx context.Context) bool {
 	postStartLogger := log.WithFields(log.Fields{"name": c.Name, "command": c.String(), "pid": pid})
 
 	if logsEnabled {
-		go c.ProcessOutput(stdoutReader, pid)
-		go c.ProcessOutput(stderrReader, pid)
+		output.forward(c, pid)
 	}
 
 	postStartLogger.Printf("Run command")
@@ -549,100 +631,152 @@ func (c *Command) runOnce(ctx context.Context) bool {
 	postStartLogger.Debugf("Wait command to complete")
 
 	err = cmd.Wait()
+	// The result of this run is what was known when the command exited: a
+	// probe that fails or a signal that arrives later, e.g. while the output
+	// is read to the end, doesn't change it
+	runTime := time.Since(startTime)
 	exitCode := cmd.ProcessState.ExitCode()
+	exit := runResult{
+		code:    exitCode,
+		killed:  c.s.IsKilled(c.Name),
+		stopped: c.s.IsShutdown() || ctx.Err() != nil,
+	}
+	// Stop HealthChecker/GetStats: they must not kill or restart a command
+	// that has exited
+	cancelRoutines()
 	terminationLogger := log.WithFields(log.Fields{"name": c.Name, "command": c.String(), "pid": pid, "exit_code": exitCode})
 	if err != nil {
 		terminationLogger.Errorf("Command execution error, %v", err)
 	}
-
 	terminationLogger.Warnf("Command terminated")
-	// Kill descendants left in the process group (background jobs), so they
-	// don't outlive the command, e.g. after a restart or a lost shared lock
-	if err := syscall.Kill(-pid, syscall.SIGKILL); err == nil {
-		terminationLogger.Warnf("Killed processes left in the command process group")
+	never := normalizeRestartPolicy(c.RestartPolicy) == RestartPolicyNewer
+	c.afterExit(ctx, exit, never, pid, healthDone, terminationLogger)
+	if logsEnabled && !output.wait(OutputDrainTimeout) {
+		terminationLogger.Warnf("Output of the command is not read to the end in %v", OutputDrainTimeout)
 	}
-	c.s.RemovePid(c.Name, pid)
 
-	metrics.SidecarCmdDurationSecondsGauge.WithLabelValues(c.Name, fmt.Sprintf("%v", exitCode)).Set(time.Since(startTime).Seconds())
+	metrics.SidecarCmdDurationSecondsGauge.WithLabelValues(c.Name, fmt.Sprintf("%v", exitCode)).Set(runTime.Seconds())
 
 	// restartPolicy: never — the command isn't restarted, even a job
-	if normalizeRestartPolicy(c.RestartPolicy) == RestartPolicyNewer {
+	if never {
 		terminationLogger.Warnf("Restart policy is 'never', do not restart")
-		cancelRoutines()
-		// The process won't come back: its readiness is final once the health
-		// checker, which may still set it, has stopped. Exit code 0 is ready
-		<-healthDone
-		c.s.SetState(c.Name, exitCode == 0)
-		go c.keepSharedLock(ctx)
+		c.neverFinished(exit, runTime, terminationLogger)
+		// The process won't come back: exit code 0 without a kill by the
+		// wrapper is ready. Not during a shutdown: a ready state would write
+		// the readiness file again after the shutdown removed it
+		if !exit.stopped && !c.s.IsShutdown() {
+			c.s.SetState(c.Name, exit.succeeded())
+		}
 		return false
 	}
 
 	// A job that exited by itself isn't restarted, a failed job stops the wrapper.
-	// A job stopped by a graceful shutdown isn't a failure: the wrapper
-	// finishes the shutdown of the other commands
-	if c.IsJob && !c.s.IsKilled(c.Name) {
-		cancelRoutines()
+	// A job stopped by a graceful shutdown doesn't stop it: the wrapper
+	// finishes the shutdown of the other commands, then exits with code 1
+	if c.IsJob && !exit.killed {
 		// HANDLE_TERMINATION and a fast shutdown cancel ctx without the
-		// shutdown state, os/exec then kills the job
-		if c.s.IsShutdown() || ctx.Err() != nil {
-			terminationLogger.Printf("Job stopped on shutdown, time %v", time.Since(startTime))
+		// shutdown state, os/exec then kills the job. Exit code 0 is a
+		// completed job, also during a shutdown
+		if exit.stopped && exitCode != 0 {
+			terminationLogger.Warnf("Job stopped on shutdown before it completed, time %v", runTime)
 			return false
 		}
 		if exitCode != 0 {
-			terminationLogger.Errorf("Job failed, time %v", time.Since(startTime))
+			terminationLogger.Errorf("Job failed, time %v", runTime)
 			jobFailed(1)
+			return false
 		}
-		// A completed job counts as ready (it must not keep the pod not ready,
-		// and the readiness file waits for at least one ready process), once
-		// the health checker, which may still set the state, has stopped
-		<-healthDone
-		c.s.SetState(c.Name, true)
-		go c.keepSharedLock(ctx)
-		terminationLogger.Printf("Job completed, time %v", time.Since(startTime))
+		// A completed job counts as ready: it must not keep the pod not
+		// ready, and the readiness file waits for at least one ready process.
+		// Not during a shutdown: the readiness file would be written again
+		c.completed = true
+		if !exit.stopped && !c.s.IsShutdown() {
+			c.s.SetState(c.Name, true)
+		}
+		terminationLogger.Printf("Job completed, time %v", runTime)
 		return false
 	}
 
 	// Do not restart process if command not killed by health checker and graceful shutdown in progress
-	if !c.s.IsKilled(c.Name) && c.s.IsShutdown() {
+	if !exit.killed && exit.stopped {
 		terminationLogger.Printf("Command completed with code %v, time %v",
-			exitCode, time.Since(startTime))
-		cancelRoutines()
+			exitCode, runTime)
 		return false
 	}
 
 	// Restart command if exit code or HealthChecker routine/Memory limit handler killed the process
-	if !c.s.IsShutdown() || c.s.IsKilled(c.Name) {
-		c.s.SetKillState(c.Name, false)
-		// Stop HealthChecker/GetStats before the back-off: it may be long.
-		// Wait for the health checker: a probe still in flight must not reset
-		// the back-off armed for the next run or share probe state with it.
-		// A probe is bounded by its timeout and the process is already reaped
-		cancelRoutines()
-		<-healthDone
-
-		if time.Since(startTime) >= c.ResolveBackoff().SuccessThreshold.Duration {
-			c.ResetRestartBackoff("uptime")
-		}
-		delay := c.NextRestartDelay()
-		failures := c.FailureCount()
-		terminationLogger.WithFields(log.Fields{"backoff": delay.String(), "failures": failures}).
-			Warnf("Restart command in %v (failures=%d)", delay, failures)
-		metrics.SidecarCmdReadinessCount.WithLabelValues("restart", c.Name, c.Entrypoint).Inc()
-
-		// SIGTERM during a long back-off must not stall graceful shutdown:
-		// a graceful shutdown cancels ctx only after its deadline
-		if !c.sleepUnlessShutdown(ctx, delay) {
-			terminationLogger.Warnf("Shutdown during restart back-off, aborting restart")
-			return false
-		}
-		return !c.s.IsShutdown()
+	if !c.s.IsShutdown() || exit.killed {
+		return c.restartAfterBackoff(ctx, runTime, terminationLogger)
 	}
-	cancelRoutines()
 	return false
 }
 
+// afterExit cleans up after the command has exited, before its output is
+// read to the end
+func (c *Command) afterExit(ctx context.Context, exit runResult, never bool, pid int, healthDone <-chan struct{}, logger *log.Entry) {
+	// Kill descendants left in the process group (background jobs), so they
+	// don't outlive the command, e.g. after a restart or a lost shared lock
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err == nil {
+		logger.Warnf("Killed processes left in the command process group")
+	}
+	c.s.RemovePid(c.Name, pid)
+
+	// A command that won't run again keeps its shared lock from now on, not
+	// after the output is read to the end: the lease mustn't expire meanwhile
+	if never || (c.IsJob && !exit.killed && exit.code == 0) {
+		go c.keepSharedLock(ctx)
+	}
+	// A failed job stops the wrapper (see neverFinished and runOnce): it
+	// doesn't wait for a probe in flight. Otherwise wait for the health
+	// checker: a probe still in flight must not reset the back-off armed for
+	// the next run, share probe state with it or set the readiness of a
+	// command that has finished. A probe is bounded by its timeout and the
+	// process is already reaped
+	jobFails := c.IsJob && !exit.succeeded() && !exit.stopped && (never || !exit.killed)
+	if !jobFails {
+		<-healthDone
+	}
+}
+
+// restartAfterBackoff waits for the restart back-off of a command that ran
+// for runTime and reports whether it must be restarted
+func (c *Command) restartAfterBackoff(ctx context.Context, runTime time.Duration, logger *log.Entry) bool {
+	c.s.SetKillState(c.Name, false)
+
+	if runTime >= c.ResolveBackoff().SuccessThreshold.Duration {
+		c.ResetRestartBackoff("uptime")
+	}
+	delay := c.NextRestartDelay()
+	failures := c.FailureCount()
+	logger.WithFields(log.Fields{"backoff": delay.String(), "failures": failures}).
+		Warnf("Restart command in %v (failures=%d)", delay, failures)
+	metrics.SidecarCmdReadinessCount.WithLabelValues("restart", c.Name, c.Entrypoint).Inc()
+
+	// SIGTERM during a long back-off must not stall graceful shutdown:
+	// a graceful shutdown cancels ctx only after its deadline
+	if !c.sleepUnlessShutdown(ctx, delay) {
+		logger.Warnf("Shutdown during restart back-off, aborting restart")
+		return false
+	}
+	return !c.s.IsShutdown()
+}
+
 // jobFailed stops process-wrapper when a job fails, replaced in tests
-var jobFailed = os.Exit
+var jobFailed = func(code int) {
+	if beforeExit != nil {
+		beforeExit()
+	}
+	os.Exit(code)
+}
+
+// beforeExit is the cleanup of the wrapper, run before a failed job stops it
+var beforeExit func()
+
+// SetBeforeExit sets the cleanup run before a failed job stops the wrapper
+// with os.Exit, which skips deferred calls. Set it before the commands start
+func SetBeforeExit(f func()) {
+	beforeExit = f
+}
 
 // PostStartHookRunner executes a hook command and sets the status to the state
 func (c *Command) PostStartHookRunner(ctx context.Context, envs map[string]string) bool {

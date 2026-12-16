@@ -136,9 +136,12 @@ Every file in [examples](examples) is self-contained and starts with a comment e
         wait until -readiness-file appears and exit (0 - ready, 1 - deadline exceeded)
   -wait-deadline duration
         wait deadline duration (default 2m0s)
+  -wait-for-signal
+        keep running after all commands have finished, until a signal (default: exit)
 ```
 
 `-skip-commands` lets you keep one universal config with all possible processes and disable some of them per deployment.
+When it disables every command, nothing is left to run and the wrapper exits (see "Restarts").
 `-wait` is handy as a `postStart` lifecycle hook of another container that must start after the wrapped processes are ready.
 
 ## Environment variables
@@ -234,12 +237,28 @@ probe passes. The current delay is exported as `sidecar_cmd_restart_backoff_seco
 interrupts the back-off.
 
 - `restartPolicy: never` — the process is not restarted after it exits (`always` is the default); after exit
-  code 0 it counts as ready, after a non-zero exit code the pod stays not ready.
+  code 0 it counts as ready, after a non-zero exit code or a kill by the wrapper (failed probe, memory limit),
+  even with exit code 0, the pod stays not ready and the wrapper exits with code 1 at the end. A process stopped
+  by a shutdown signal is not a failure.
 - `isJob: true` — the process runs to completion (e.g. a migration): after exit code 0 it isn't restarted
-  and counts as ready, a non-zero exit code stops the wrapper with exit code 1. A job killed by the wrapper (failed probe,
-  memory limit) is restarted.
+  and counts as ready, a non-zero exit code stops the wrapper with exit code 1. A job killed by the wrapper
+  (failed probe, memory limit) is restarted; with `restartPolicy: never` it isn't, and it stops the wrapper with
+  exit code 1 like a failed job. A job that didn't complete when a shutdown signal came (it was stopped while it
+  ran, waited for a restart, for a retry of its start or for the shared lock) makes the wrapper exit with code 1 after the shutdown; a
+  job that exits with code 0 during a shutdown has completed. A `restartPolicy: never` process that never
+  started (a shutdown came while its start was retried) makes it exit with code 1 too.
 
-The wrapper keeps running while there is nothing left to run; stop it with a signal.
+When nothing is left to run (all commands are completed jobs or `restartPolicy: never` processes, or
+`-skip-commands` disables every command), the wrapper exits, so the container of a Kubernetes Job completes:
+with code 0, or 1 when one of them failed or was stopped before it completed. An empty or unreadable config,
+or one without a command with a `name`, exits with code 1 (a command without a `name` is skipped). With `-wait-for-signal` the wrapper keeps running until a signal instead: use it in a pod
+of a Deployment, or in a native sidecar (an init container with `restartPolicy: Always`), whose commands all
+finish, where an exit restarts the container and runs the jobs again. With `HANDLE_TERMINATION`, a job that
+hasn't completed when the main container exits makes the wrapper exit with code 1 too. A
+job that exits quickly may finish before the readiness file is written: don't wait for it with `-wait` in
+a Kubernetes Job. Before it goes on, the wrapper reads the output of an exited command to the end, for at most 5s:
+the rest of the output is lost when that time runs out, e.g. when a process outside the process group of the
+command keeps its stdout or stderr open.
 
 ### Health checks
 
@@ -363,7 +382,10 @@ or an authenticating proxy).
 `readiness.lock` makes a process a singleton across instances (e.g. pods of a deployment): before start the
 wrapper acquires a lease in the shared lock server and keeps it alive while the process runs; the other
 instances wait until the lease is released or expires. A completed job (`isJob`) or a `restartPolicy: never`
-process keeps the lease until the wrapper stops, so another instance doesn't run it again. A waiting (standby) process is excluded from
+process keeps the lease while the wrapper runs, so another instance doesn't run it again. When the wrapper
+exits because nothing is left to run, the lease expires after its TTL and another instance may run the job
+again. That is what a Kubernetes Job per cluster needs, e.g. a migration: the Jobs run it one at a time and all of
+them complete (the migration must be idempotent). In a Deployment, use `-wait-for-signal` to keep the lease. A waiting (standby) process is excluded from
 `/readiness` and `/status`, so standby pods stay Ready and rolling updates don't get stuck.
 
 The lock server is a separate service, [tentens-tech/shared-lock](https://github.com/tentens-tech/shared-lock)

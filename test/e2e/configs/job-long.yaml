@@ -1,0 +1,5 @@
+# A job stopped by a signal before it completes: the wrapper exits with code 1
+- name: "migrate"
+  isJob: true
+  entrypoint: "sleep"
+  args: ["30"]

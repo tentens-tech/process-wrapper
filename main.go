@@ -46,6 +46,7 @@ var (
 	sharedLockURL            string
 	debug                    bool
 	wait                     bool
+	waitForSignal            bool
 	printVersion             bool
 	envoyDrain               bool
 	promMergeEmptyOnFailure  bool
@@ -97,6 +98,7 @@ func initFlags() {
 	flag.StringVar(&sharedLockURL, "shared-lock-url", DefaultSharedLockURL, "shared-lock server url, e.g. http://localhost:8191")
 	flag.BoolVar(&debug, "debug", false, "enable debug")
 	flag.BoolVar(&wait, "wait", false, "wait readiness")
+	flag.BoolVar(&waitForSignal, "wait-for-signal", false, "keep running after all commands have finished, until a signal (default: exit)")
 	flag.BoolVar(&printVersion, "version", false, "prints version")
 	flag.BoolVar(&envoyDrain, "envoy-drain", false, "drain envoy listeners in case of preemption")
 	flag.BoolVar(&promMergeEmptyOnFailure, "prommerge-empty-on-failure", false, "return empty metric list if one of the targets failed")
@@ -180,7 +182,9 @@ func main() {
 	if pyroscopeURL != "" {
 		Pyroscope()
 	}
-	StartProcessWrapper()
+	if code := StartProcessWrapper(); code != 0 {
+		os.Exit(code)
+	}
 }
 
 func WaitReadiness() error {
@@ -200,13 +204,22 @@ func WaitReadiness() error {
 	}
 }
 
-func StartProcessWrapper() {
+// StartProcessWrapper runs the commands of the config and returns the exit
+// code of the wrapper
+func StartProcessWrapper() int {
+	// The cleanup runs once: on return or before a failed job exits
+	cleanups := &cleanup{}
+	defer cleanups.run()
+	process.SetBeforeExit(cleanups.run)
+
 	pid := os.Getpid()
 	if pid != 1 {
 		log.WithFields(log.Fields{"name": "main", "pid": pid}).Warnf("Main process pid is not 1, signal notifier may work unproperly")
 		if pidFile != "" {
 			if err := os.WriteFile(pidFile, []byte(strconv.Itoa(pid)), 0o600); err != nil {
 				log.Warnf("Failed to create pid file %v, %v", pidFile, err)
+			} else {
+				cleanups.add(func() { removePidFile(pidFile) })
 			}
 		}
 	}
@@ -235,14 +248,7 @@ func StartProcessWrapper() {
 	} else {
 		close(phpDone)
 	}
-	defer func() {
-		phpCancel()
-		select {
-		case <-phpDone:
-		case <-time.After(5 * time.Second):
-			log.Warnf("phpscope didn't stop in 5s")
-		}
-	}()
+	cleanups.add(func() { stopAndWait("phpscope", phpCancel, phpDone, 5*time.Second) })
 
 	var cfg config.Config
 	if configPath != "" {
@@ -273,17 +279,103 @@ func StartProcessWrapper() {
 	})
 	go state.PromMergeHandler(config.PromTargets(commands), merger)
 
-	wg := sync.WaitGroup{}
-	go process.NewSchedule(ctx, commands, strings.Split(skipCommands, ","), sharedLockURL, state, &wg)
+	return runCommands(ctx, commands, splitList(skipCommands), state, waitForSignal)
+}
+
+// runCommands runs the commands until all of them have finished and returns
+// the exit code of the wrapper: 1 when there are no commands or a command
+// which runs once (a job, restartPolicy: never) failed or was stopped before
+// it completed. By default it returns once nothing is left to run, so the
+// container of a Kubernetes Job completes. keepRunning (-wait-for-signal)
+// waits for a signal instead, for a pod whose container must not exit
+func runCommands(ctx context.Context, commands []process.Command, skip []string, state *process.State, keepRunning bool) int {
+	if len(commands) == 0 {
+		log.Errorf("No commands in the config")
+		return 1
+	}
+	named := 0
+	for _, c := range commands {
+		if c.Name != "" {
+			named++
+		}
+	}
+	// A command without a name is skipped (before, only while -skip-commands
+	// was empty: its empty item matched the empty name)
+	if named == 0 {
+		log.Errorf("No commands with a name in the config")
+		return 1
+	}
+	var wg sync.WaitGroup
+	// Add before NewSchedule starts: it calls wg.Done when it has scheduled the commands
 	wg.Add(1)
+	go process.NewSchedule(ctx, commands, skip, sharedLockURL, state, &wg)
 	wg.Wait()
 	log.Printf("All commands are completed")
-	waitForShutdown(ctx, state)
+	if keepRunning {
+		waitForShutdown(ctx, state)
+	}
+	if state.Failed() {
+		log.Errorf("A command that runs once failed or was stopped before it completed")
+		return 1
+	}
+	return 0
+}
+
+// cleanup runs the functions added to it once, in reverse order
+type cleanup struct {
+	mu    sync.Mutex
+	funcs []func()
+	once  sync.Once
+}
+
+func (c *cleanup) add(f func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.funcs = append(c.funcs, f)
+}
+
+func (c *cleanup) run() {
+	c.once.Do(func() {
+		c.mu.Lock()
+		funcs := c.funcs
+		c.mu.Unlock()
+		for i := len(funcs) - 1; i >= 0; i-- {
+			funcs[i]()
+		}
+	})
+}
+
+// stopAndWait cancels a routine and waits for it to stop, at most timeout
+func stopAndWait(name string, cancel context.CancelFunc, done <-chan struct{}, timeout time.Duration) {
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		log.Warnf("%v didn't stop in %v", name, timeout)
+	}
+}
+
+// splitList splits a comma-separated list, without empty items
+func splitList(s string) []string {
+	var items []string
+	for _, item := range strings.Split(s, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+func removePidFile(path string) {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		log.Warnf("Failed to remove pid file %v, %v", path, err)
+	}
 }
 
 // waitForShutdown keeps the wrapper running after its commands have finished
-// (completed jobs, restartPolicy: never) until a signal arrives: exiting
-// would make the kubelet restart the container and run the jobs again
+// (completed jobs, restartPolicy: never) until a signal arrives: in a pod of
+// a Deployment, exiting would make the kubelet restart the container and run
+// the jobs again
 func waitForShutdown(ctx context.Context, state *process.State) {
 	if ctx.Err() != nil || state.IsShutdown() {
 		return

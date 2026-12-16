@@ -1,0 +1,11 @@
+# A migration run by one Job per cluster: the shared lock runs it in one
+# place at a time, each wrapper exits once its job has completed
+- name: "migrate"
+  isJob: true
+  entrypoint: "sh"
+  args: ["-c", "echo migrate-started; sleep 3; echo migrate-done"]
+  readiness:
+    delay: "1s"
+    period: "1s"
+    lock:
+      ttlDuration: "2s"

@@ -404,6 +404,10 @@ suite_flags() {
   start invalid test/e2e/configs/invalid.yaml
   waitcheck "invalid config: exits with an error" 10 eval 'stopped && ! exit_code 0 && has_log "Unmarshal yaml config"'
   finish
+
+  start no-config -
+  waitcheck "no config: exits with code 1" 10 eval 'stopped && exit_code 1 && has_log "No commands in the config"'
+  finish
 }
 
 suite_events() {
@@ -489,21 +493,45 @@ suite_lifecycle() {
   check "isJob: wrapper keeps running" eval 'running && get -f "localhost:8111/pidof?name=app"'
   finish
 
+  # a Kubernetes Job: the wrapper exits once the job is done
   start job-only test/e2e/configs/job-only.yaml
-  waitcheck "only a job: completed" 10 has_log 'Job completed'
-  sleep 2
-  check "only a job: wrapper keeps running" eval 'running && has_log "waiting for a signal"'
-  check "only a job: ready" code 200 localhost:8111/readiness
-  check "only a job: readiness file created" x test -f /tmp/started
-  docker kill -s TERM "$CUR" >/dev/null
-  waitcheck "only a job: SIGTERM stops the wrapper" 10 stopped
+  waitcheck "only a job: wrapper exits after the job" 10 stopped
   check "only a job: exit code 0" exit_code 0
+  check "only a job: completed" has_log 'Job completed'
+  check "only a job: all commands completed" has_log 'All commands are completed'
+  check "only a job: no wait for a signal" no_log 'waiting for a signal'
+  finish
+
+  # -wait-for-signal: a pod whose container must not exit
+  start job-only-wait test/e2e/configs/job-only.yaml -- -wait-for-signal
+  waitcheck "only a job, -wait-for-signal: completed" 10 has_log 'Job completed'
+  sleep 2
+  check "only a job, -wait-for-signal: wrapper keeps running" eval 'running && has_log "waiting for a signal"'
+  check "only a job, -wait-for-signal: ready" code 200 localhost:8111/readiness
+  check "only a job, -wait-for-signal: readiness file created" x test -f /tmp/started
+  docker kill -s TERM "$CUR" >/dev/null
+  waitcheck "only a job, -wait-for-signal: SIGTERM stops the wrapper" 10 stopped
+  check "only a job, -wait-for-signal: exit code 0" exit_code 0
   finish
 
   start job-fail test/e2e/configs/job-fail.yaml
   waitcheck "isJob: failed job stops the wrapper" 15 stopped
   check "isJob: exit code 1" exit_code 1
   check "isJob: failure logged" has_log 'Job failed'
+  finish
+
+  start job-stopped test/e2e/configs/job-long.yaml
+  waitcheck "isJob: job started" 10 has_log 'Run command'
+  docker kill -s TERM "$CUR" >/dev/null
+  waitcheck "isJob: SIGTERM stops a running job" 15 stopped
+  check "isJob: job stopped before it completed -> exit code 1" exit_code 1
+  check "isJob: stop logged" has_log 'Job stopped on shutdown before it completed'
+  finish
+
+  start never-only test/e2e/configs/never-only.yaml
+  waitcheck "only a failed never process: wrapper exits" 10 stopped
+  check "only a failed never process: exit code 1" exit_code 1
+  check "only a failed never process: ran once" eval '[ $(count_log "msg=\"once-ran") = 1 ]'
   finish
 
   start never test/e2e/configs/restart-never.yaml
@@ -595,6 +623,23 @@ suite_lock() {
   start lock-url test/e2e/configs/lock-url.yaml -- -shared-lock-url http://127.0.0.1:18080
   waitcheck "-shared-lock-url" 30 ready
   finish
+
+  # a migration Job in two clusters: the second waits for the lock, runs once
+  # the first wrapper has exited and its lease expired, and both Jobs complete
+  start job-lock-a test/e2e/configs/job-lock.yaml; local ja=$CUR
+  waitcheck "job with a lock: first job started" 15 has_log 'msg="migrate-started'
+  start job-lock-b test/e2e/configs/job-lock.yaml -e HEALTH_SOCKET=:8112; local jb=$CUR
+  waitcheck "job with a lock: second job waits for the lock" 10 has_log "Wait a lock"
+  check "job with a lock: second job doesn't run meanwhile" no_log 'msg="migrate-started'
+  CUR=$ja
+  waitcheck "job with a lock: first wrapper exits after its job" 15 stopped
+  check "job with a lock: first exit code 0" exit_code 0
+  CUR=$jb
+  waitcheck "job with a lock: second job runs after the lease expired" 15 has_log 'msg="migrate-started'
+  waitcheck "job with a lock: second wrapper exits after its job" 15 stopped
+  check "job with a lock: second exit code 0" exit_code 0
+  check "job with a lock: second job completed" has_log 'Job completed'
+  finish "$ja"; finish "$jb"
   finish pw-fake
   STARTED=${STARTED/ fake / }
 }
