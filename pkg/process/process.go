@@ -89,7 +89,8 @@ type Command struct {
 	TerminationGracePeriod Duration `yaml:"terminationGracePeriod"`
 	// startBackoff is the current delay between failed start attempts
 	startBackoff time.Duration
-	// completed is set when a job has run to completion (see Run)
+	// completed is set when a job has run to completion or a restartPolicy:
+	// never command has run (see Run)
 	completed bool
 	// backoff tracks the restart back-off across restarts, per replica.
 	// Lazy-initialised by backoffStateOf() — never access this field directly.
@@ -463,9 +464,10 @@ type runResult struct {
 	stopped bool
 }
 
-// succeeded reports whether the command exited with code 0 by itself
+// succeeded reports whether the command exited with code 0 and wasn't
+// killed by the wrapper: also during a shutdown, the command has finished
 func (r runResult) succeeded() bool {
-	return r.code == 0 && !r.killed && !r.stopped
+	return r.code == 0 && !r.killed
 }
 
 // neverFinished records the result of a restartPolicy: never command, which
@@ -476,15 +478,19 @@ func (r runResult) succeeded() bool {
 // stopped on shutdown, is not a failure
 func (c *Command) neverFinished(r runResult, startTime time.Time, logger *log.Entry) {
 	switch {
-	case c.IsJob && r.stopped && !r.killed:
-		logger.Warnf("Job stopped on shutdown before it completed, time %v", time.Since(startTime))
 	case c.IsJob && r.succeeded():
 		c.completed = true
+	case c.IsJob && r.stopped && !r.killed:
+		logger.Warnf("Job stopped on shutdown before it completed, time %v", time.Since(startTime))
 	case c.IsJob:
 		logger.Errorf("Job failed, time %v", time.Since(startTime))
 		jobFailed(1)
-	case r.killed || (!r.stopped && r.code != 0):
-		c.s.SetFailed()
+	default:
+		// It has run: its result is final
+		c.completed = true
+		if r.killed || (!r.stopped && r.code != 0) {
+			c.s.SetFailed()
+		}
 	}
 }
 
@@ -514,10 +520,11 @@ func (c *Command) Run(ctx context.Context, wg *sync.WaitGroup) {
 	for c.runOnce(ctx) {
 	}
 	// A job that didn't complete (stopped on shutdown while it ran, waited
-	// for a restart or for a retry of its start) makes the wrapper exit with
-	// code 1
-	if c.IsJob && !c.completed {
-		log.WithFields(log.Fields{"name": c.Name}).Warnf("Job didn't complete")
+	// for a restart or for a retry of its start) or a restartPolicy: never
+	// command that never ran (waited for a retry of its start) makes the
+	// wrapper exit with code 1
+	if (c.IsJob || normalizeRestartPolicy(c.RestartPolicy) == RestartPolicyNewer) && !c.completed {
+		log.WithFields(log.Fields{"name": c.Name}).Warnf("Command which runs once didn't complete")
 		c.s.SetFailed()
 	}
 }
@@ -652,8 +659,9 @@ func (c *Command) runOnce(ctx context.Context) bool {
 	// finishes the shutdown of the other commands, then exits with code 1
 	if c.IsJob && !exit.killed {
 		// HANDLE_TERMINATION and a fast shutdown cancel ctx without the
-		// shutdown state, os/exec then kills the job
-		if exit.stopped {
+		// shutdown state, os/exec then kills the job. Exit code 0 is a
+		// completed job, also during a shutdown
+		if exit.stopped && exitCode != 0 {
 			terminationLogger.Warnf("Job stopped on shutdown before it completed, time %v", time.Since(startTime))
 			return false
 		}

@@ -681,6 +681,24 @@ func TestJobStoppedWhileRetryingStartFailsWrapper(t *testing.T) {
 	}
 }
 
+// A restartPolicy: never command that never started didn't run
+func TestNeverStoppedWhileRetryingStartFailsWrapper(t *testing.T) {
+	s := newTestState()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := &Command{Name: "once", Entrypoint: "/nonexistent/once", RestartPolicy: "never", s: s}
+	time.AfterFunc(300*time.Millisecond, func() {
+		s.SetShutdown()
+		cancel()
+	})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	c.Run(ctx, &wg)
+	if !s.Failed() {
+		t.Fatal("a never command that never started must fail the wrapper at exit")
+	}
+}
+
 func TestCompletedJobDoesNotFailWrapper(t *testing.T) {
 	s := newTestState()
 	for _, policy := range []string{"", "never"} {
@@ -707,10 +725,11 @@ func TestNeverFinished(t *testing.T) {
 		{"job failed", true, runResult{code: 3}, 1, false, false},
 		{"job killed by the wrapper, exit 0", true, runResult{code: 0, killed: true}, 1, false, false},
 		{"job stopped on shutdown", true, runResult{code: -1, stopped: true}, -1, false, false},
-		{"process completed", false, runResult{code: 0}, -1, false, false},
-		{"process failed", false, runResult{code: 3}, -1, true, false},
-		{"process killed by the wrapper, exit 0", false, runResult{code: 0, killed: true}, -1, true, false},
-		{"process stopped on shutdown", false, runResult{code: -1, stopped: true}, -1, false, false},
+		{"job completed during a shutdown", true, runResult{code: 0, stopped: true}, -1, false, true},
+		{"process completed", false, runResult{code: 0}, -1, false, true},
+		{"process failed", false, runResult{code: 3}, -1, true, true},
+		{"process killed by the wrapper, exit 0", false, runResult{code: 0, killed: true}, -1, true, true},
+		{"process stopped on shutdown", false, runResult{code: -1, stopped: true}, -1, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code := stubJobFailed(t)

@@ -242,8 +242,10 @@ interrupts the back-off.
 - `isJob: true` — the process runs to completion (e.g. a migration): after exit code 0 it isn't restarted
   and counts as ready, a non-zero exit code stops the wrapper with exit code 1. A job killed by the wrapper
   (failed probe, memory limit) is restarted; with `restartPolicy: never` it isn't, and it stops the wrapper with
-  exit code 1 like a failed job. A job that didn't complete when a shutdown signal came (it ran, waited for a
-  restart or for a retry of its start) makes the wrapper exit with code 1 after the shutdown.
+  exit code 1 like a failed job. A job that didn't complete when a shutdown signal came (it was stopped while it
+  ran, waited for a restart or for a retry of its start) makes the wrapper exit with code 1 after the shutdown; a
+  job that exits with code 0 during a shutdown has completed. A `restartPolicy: never` process that never
+  started (a shutdown came while its start was retried) makes it exit with code 1 too.
 
 When nothing is left to run (all commands are completed jobs or `restartPolicy: never` processes, or
 `-skip-commands` disables every command), the wrapper exits, so the container of a Kubernetes Job completes:
@@ -251,7 +253,8 @@ with code 0, or 1 when one of them failed or was stopped before it completed. An
 or one without a command with a `name`, exits with code 1 (a command without a `name` is skipped). With `-wait-for-signal` the wrapper keeps running until a signal instead: use it in a pod
 of a Deployment whose commands all finish, where an exit restarts the container and runs the jobs again. A
 job that exits quickly may finish before the readiness file is written: don't wait for it with `-wait` in
-a Kubernetes Job.
+a Kubernetes Job. Before it goes on, the wrapper reads the output of an exited command to the end, for at most 5s:
+output is lost only if a process outside the process group of the command keeps its stdout or stderr open.
 
 ### Health checks
 
